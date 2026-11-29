@@ -11,6 +11,7 @@ import {
   signInWithPassword,
   signUpWithPassword,
 } from "@/lib/supabase/auth-actions";
+import { PasswordStrength } from "@/components/shared/password-strength";
 // Note: Google sign-in is hidden for now, not deleted. The Google
 // provider is disabled in Supabase, so the "Continue with Google"
 // button always failed. signInWithGoogle() in auth-actions.ts is
@@ -85,10 +86,13 @@ export function AuthForm({ mode }: AuthFormProps) {
             type="password"
             autoComplete={mode === "login" ? "current-password" : "new-password"}
             required
-            minLength={8}
+            minLength={mode === "signup" ? 12 : undefined}
             value={password}
             onChange={(e) => setPassword(e.target.value)}
           />
+          {mode === "signup" ? (
+            <PasswordStrength password={password} email={email} />
+          ) : null}
         </div>
 
         {error ? (
@@ -108,7 +112,13 @@ export function AuthForm({ mode }: AuthFormProps) {
             Reset it
           </Link>
         </p>
-      ) : null}
+      ) : (
+        <p className="text-center text-xs text-muted-foreground">
+          Your password is stored as a salted hash — never as plain text —
+          and your account needs email confirmation before you can sign
+          in. We will never ask for your password by email.
+        </p>
+      )}
     </div>
   );
 }

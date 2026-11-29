@@ -8,6 +8,7 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import { updatePassword } from "@/lib/supabase/auth-actions";
+import { PasswordStrength } from "@/components/shared/password-strength";
 
 export default function ResetPasswordPage() {
   const router = useRouter();
@@ -39,7 +40,8 @@ export default function ResetPasswordPage() {
       <div className="flex flex-col gap-1 text-center">
         <h1 className="text-2xl font-semibold tracking-tight">Choose a new password</h1>
         <p className="text-sm text-muted-foreground">
-          Your new password must be at least 8 characters.
+          Your new password must be at least 12 characters, with upper
+          and lowercase letters, a number and a symbol.
         </p>
       </div>
       <form onSubmit={handleSubmit} className="flex flex-col gap-4">
@@ -50,10 +52,11 @@ export default function ResetPasswordPage() {
             type="password"
             autoComplete="new-password"
             required
-            minLength={8}
+            minLength={12}
             value={password}
             onChange={(e) => setPassword(e.target.value)}
           />
+          <PasswordStrength password={password} />
         </div>
         <div className="flex flex-col gap-1.5">
           <Label htmlFor="confirm">Confirm new password</Label>
@@ -62,7 +65,7 @@ export default function ResetPasswordPage() {
             type="password"
             autoComplete="new-password"
             required
-            minLength={8}
+            minLength={12}
             value={confirm}
             onChange={(e) => setConfirm(e.target.value)}
           />
