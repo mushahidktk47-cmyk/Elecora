@@ -10,7 +10,17 @@
 
 import { copilotToolDeclarations } from "./tools";
 
-export const GEMINI_MODEL = "gemini-2.0-flash";
+/**
+ * Model used for every Copilot call. Google shut down
+ * `gemini-2.0-flash` on 2026-06-01 — it now answers 404 "model no
+ * longer available" for everyone, which is exactly the error the
+ * Copilot showed. `gemini-3.5-flash` is Google's own recommended
+ * replacement for it and works with a new free AI Studio key.
+ * Overridable with a GEMINI_MODEL env var so the next retirement
+ * is a setting change, not a code change.
+ */
+export const GEMINI_MODEL =
+  process.env.GEMINI_MODEL?.trim() || "gemini-3.5-flash";
 const GEMINI_ENDPOINT = `https://generativelanguage.googleapis.com/v1beta/models/${GEMINI_MODEL}:generateContent`;
 
 /** True only when a Gemini API key is configured in the environment. */
