@@ -53,8 +53,12 @@ export function PracticeQuiz({
     setSelected(optionIndex);
     setAnswered((prev) => ({ ...prev, [question.id]: correct }));
     if (isSignedIn) {
+      // Only the picked option is sent — the server recomputes
+      // correctness from the question bank (see
+      // verifyPracticeAnswer), so a forged request cannot fake a
+      // correct answer.
       startTransition(async () => {
-        await recordPracticeAttempt({ topicSlug, questionId: question.id, correct });
+        await recordPracticeAttempt({ topicSlug, questionId: question.id, selectedIndex: optionIndex });
       });
     }
   }

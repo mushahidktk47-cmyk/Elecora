@@ -1,0 +1,62 @@
+import { describe, expect, it } from "vitest";
+import { appendToolRound } from "@/app/api/copilot/route";
+import type { GeminiContent } from "@/lib/ai/gemini";
+
+/**
+ * Regression test for the 30 Nov 2026 QA failure: every tool-using
+ * Copilot reply failed with Gemini HTTP 400 "Role 'function' is
+ * not supported. Please use a valid role: user, model." The route
+ * sent function results with role "function"; Gemini's
+ * generateContent only accepts "user" and "model", so function
+ * responses must travel as a "user"-role message.
+ */
+describe("appendToolRound", () => {
+  it("sends function results as a user-role message, never role 'function'", () => {
+    const contents: GeminiContent[] = [
+      { role: "user", parts: [{ text: "A 12 V battery drives 3 A. What is R?" }] },
+    ];
+    appendToolRound(
+      contents,
+      [{ name: "calculate", args: { calculator: "ohms-law", inputs: { voltage: 12, current: 3 } } }],
+      [{ name: "calculate", ok: true, result: { value: 4, unit: "Ω" } }]
+    );
+
+    expect(contents).toHaveLength(3);
+    // The model's own function-call part.
+    expect(contents[1].role).toBe("model");
+    expect(contents[1].parts[0]).toEqual({
+      functionCall: {
+        name: "calculate",
+        args: { calculator: "ohms-law", inputs: { voltage: 12, current: 3 } },
+      },
+    });
+    // The results — role "user", carrying the functionResponse.
+    expect(contents[2].role).toBe("user");
+    expect(contents[2].parts[0]).toEqual({
+      functionResponse: {
+        name: "calculate",
+        response: { result: { value: 4, unit: "Ω" } },
+      },
+    });
+    // No message anywhere uses the rejected role.
+    expect(contents.every((c) => c.role === "user" || c.role === "model")).toBe(true);
+  });
+
+  it("carries a failed tool call as an error, still under role 'user'", () => {
+    const contents: GeminiContent[] = [
+      { role: "user", parts: [{ text: "Bad inputs" }] },
+    ];
+    appendToolRound(
+      contents,
+      [{ name: "calculate", args: {} }],
+      [{ name: "calculate", ok: false, result: null, error: "Resistance must be greater than 0." }]
+    );
+    expect(contents[2].role).toBe("user");
+    expect(contents[2].parts[0]).toEqual({
+      functionResponse: {
+        name: "calculate",
+        response: { error: "Resistance must be greater than 0." },
+      },
+    });
+  });
+});

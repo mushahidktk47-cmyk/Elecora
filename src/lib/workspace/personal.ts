@@ -44,9 +44,31 @@ function notSetUp(): ActionResult {
   };
 }
 
+/**
+ * PostgREST errors are plain objects, not Error instances — so
+ * `error instanceof Error` never matches them and `String(error)`
+ * is just "[object Object]". Read the code instead: PGRST205 is
+ * PostgREST's "could not find the table" code, 42P01 is Postgres'
+ * own "relation does not exist". The message check stays as a
+ * fallback for Error-shaped failures.
+ */
 function isMissingTable(error: unknown): boolean {
-  const message = error instanceof Error ? error.message : String(error ?? "");
+  if (error && typeof error === "object") {
+    const code = (error as { code?: unknown }).code;
+    if (code === "PGRST205" || code === "42P01") return true;
+    const message = (error as { message?: unknown }).message;
+    if (typeof message === "string") {
+      return message.includes("PGRST205") || message.toLowerCase().includes("could not find the table");
+    }
+    return false;
+  }
+  const message = String(error ?? "");
   return message.includes("PGRST205") || message.toLowerCase().includes("could not find the table");
+}
+
+/** A mutation matched no row: the target never existed, or belongs to someone else. */
+function notFound(what: string): ActionResult {
+  return { success: false, error: `That ${what} could not be found.` };
 }
 
 const collectionSchema = z.object({
@@ -108,15 +130,17 @@ export async function renameCollection(id: string, name: string): Promise<Action
   const supabase = await createClient();
   const userId = await getUserId();
   if (!userId) return notSignedIn();
-  const { error } = await supabase
+  const { data, error } = await supabase
     .from("collections")
     .update({ name: trimmed })
     .eq("id", id)
-    .eq("user_id", userId);
+    .eq("user_id", userId)
+    .select("id");
   if (error) {
     if (isMissingTable(error)) return notSetUp();
     return { success: false, error: "Could not rename the collection." };
   }
+  if (!data || data.length === 0) return notFound("collection");
   return { success: true };
 }
 
@@ -124,15 +148,17 @@ export async function deleteCollection(id: string): Promise<ActionResult> {
   const supabase = await createClient();
   const userId = await getUserId();
   if (!userId) return notSignedIn();
-  const { error } = await supabase
+  const { data, error } = await supabase
     .from("collections")
     .delete()
     .eq("id", id)
-    .eq("user_id", userId);
+    .eq("user_id", userId)
+    .select("id");
   if (error) {
     if (isMissingTable(error)) return notSetUp();
     return { success: false, error: "Could not delete the collection." };
   }
+  if (!data || data.length === 0) return notFound("collection");
   return { success: true };
 }
 
@@ -238,11 +264,17 @@ export async function removeCollectionItem(itemId: string): Promise<ActionResult
   if (!userId) return notSignedIn();
   // The delete is scoped by ownership through the parent collection:
   // RLS only allows deleting items of the caller's own collections.
-  const { error } = await supabase.from("collection_items").delete().eq("id", itemId);
+  // The select reports whether a row was actually deleted.
+  const { data, error } = await supabase
+    .from("collection_items")
+    .delete()
+    .eq("id", itemId)
+    .select("id");
   if (error) {
     if (isMissingTable(error)) return notSetUp();
     return { success: false, error: "Could not remove the item." };
   }
+  if (!data || data.length === 0) return notFound("item");
   return { success: true };
 }
 
@@ -308,16 +340,18 @@ export async function removeFavorite(itemType: FavoriteItemType, itemId: string)
   const supabase = await createClient();
   const userId = await getUserId();
   if (!userId) return notSignedIn();
-  const { error } = await supabase
+  const { data, error } = await supabase
     .from("favorites")
     .delete()
     .eq("user_id", userId)
     .eq("item_type", itemType)
-    .eq("item_id", itemId);
+    .eq("item_id", itemId)
+    .select("id");
   if (error) {
     if (isMissingTable(error)) return notSetUp();
     return { success: false, error: "Could not remove the favorite." };
   }
+  if (!data || data.length === 0) return notFound("favorite");
   return { success: true };
 }
 
@@ -420,15 +454,17 @@ export async function updateNote(
   const supabase = await createClient();
   const userId = await getUserId();
   if (!userId) return notSignedIn();
-  const { error } = await supabase
+  const { data, error } = await supabase
     .from("notes")
     .update({ title: parsed.data.title, body: parsed.data.body, updated_at: new Date().toISOString() })
     .eq("id", id)
-    .eq("user_id", userId);
+    .eq("user_id", userId)
+    .select("id");
   if (error) {
     if (isMissingTable(error)) return notSetUp();
     return { success: false, error: "Could not update the note." };
   }
+  if (!data || data.length === 0) return notFound("note");
   return { success: true };
 }
 
@@ -436,11 +472,17 @@ export async function deleteNote(id: string): Promise<ActionResult> {
   const supabase = await createClient();
   const userId = await getUserId();
   if (!userId) return notSignedIn();
-  const { error } = await supabase.from("notes").delete().eq("id", id).eq("user_id", userId);
+  const { data, error } = await supabase
+    .from("notes")
+    .delete()
+    .eq("id", id)
+    .eq("user_id", userId)
+    .select("id");
   if (error) {
     if (isMissingTable(error)) return notSetUp();
     return { success: false, error: "Could not delete the note." };
   }
+  if (!data || data.length === 0) return notFound("note");
   return { success: true };
 }
 
@@ -482,15 +524,17 @@ export async function unmarkLessonComplete(lessonSlug: string): Promise<ActionRe
   const supabase = await createClient();
   const userId = await getUserId();
   if (!userId) return notSignedIn();
-  const { error } = await supabase
+  const { data, error } = await supabase
     .from("lesson_progress")
     .delete()
     .eq("user_id", userId)
-    .eq("lesson_slug", lessonSlug);
+    .eq("lesson_slug", lessonSlug)
+    .select("id");
   if (error) {
     if (isMissingTable(error)) return notSetUp();
     return { success: false, error: "Could not remove the completed mark." };
   }
+  if (!data || data.length === 0) return notFound("completed lesson");
   return { success: true };
 }
 
@@ -561,15 +605,17 @@ export async function unlinkCalculationFromCourse(
   const supabase = await createClient();
   const userId = await getUserId();
   if (!userId) return notSignedIn();
-  const { error } = await supabase
+  const { data, error } = await supabase
     .from("saved_calculation_courses")
     .delete()
     .eq("user_id", userId)
     .eq("saved_calculation_id", savedCalculationId)
-    .eq("course_id", courseId);
+    .eq("course_id", courseId)
+    .select("id");
   if (error) {
     if (isMissingTable(error)) return notSetUp();
     return { success: false, error: "Could not remove the link." };
   }
+  if (!data || data.length === 0) return notFound("link");
   return { success: true };
 }

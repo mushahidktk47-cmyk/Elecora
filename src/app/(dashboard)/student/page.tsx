@@ -10,12 +10,11 @@ import {
 import { listNotes, listCompletedLessons } from "@/lib/workspace/personal";
 import { learnTopics } from "@/content/learn/topics";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
-import { Badge } from "@/components/ui/badge";
 import { buttonVariants } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
 import {
   CourseForm,
-  DeleteCourseButton,
+  CourseCard,
   AssignmentForm,
   AssignmentRow,
   StudyTaskForm,
@@ -221,23 +220,12 @@ export default async function StudentPage() {
               const courseAssignments = assignments.filter((a) => a.courseId === course.id);
               const courseTasks = tasks.filter((t) => t.courseId === course.id);
               return (
-                <Card key={course.id}>
-                  <CardHeader className="gap-2 pb-2">
-                    <div className="flex items-start justify-between gap-2">
-                      <CardTitle className="text-base">{course.name}</CardTitle>
-                      <DeleteCourseButton courseId={course.id} />
-                    </div>
-                    <div className="flex flex-wrap gap-2">
-                      {course.code ? <Badge variant="outline">{course.code}</Badge> : null}
-                      <Badge variant="secondary">{course.semester}</Badge>
-                      <Badge variant="outline">{course.academicYear}</Badge>
-                    </div>
-                  </CardHeader>
-                  <CardContent className="pt-0 text-sm text-muted-foreground">
-                    {courseAssignments.length} assignment{courseAssignments.length === 1 ? "" : "s"} ·{" "}
-                    {courseTasks.length} study task{courseTasks.length === 1 ? "" : "s"}
-                  </CardContent>
-                </Card>
+                <CourseCard
+                  key={course.id}
+                  course={course}
+                  assignmentCount={courseAssignments.length}
+                  taskCount={courseTasks.length}
+                />
               );
             })}
           </div>

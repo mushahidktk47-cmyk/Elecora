@@ -1,6 +1,7 @@
 "use server";
 
 import { createClient } from "@/lib/supabase/server";
+import { getLearnTopicBySlug } from "@/content/learn/topics";
 
 /**
  * Save an assistant reply as a real note (Stage 2).
@@ -34,6 +35,9 @@ export async function saveResponseAsNote(
   const trimmedBody = body.trim();
   if (trimmedTitle === "" || trimmedBody === "") {
     return { success: false, error: "There is nothing to save as a note." };
+  }
+  if (lessonSlug && !getLearnTopicBySlug(lessonSlug)) {
+    return { success: false, error: "That lesson could not be found." };
   }
 
   const { data, error } = await supabase

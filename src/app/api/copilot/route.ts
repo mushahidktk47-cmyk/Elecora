@@ -50,6 +50,39 @@ function storageUnavailableResponse(): Response {
   );
 }
 
+/**
+ * Append one tool round to the Gemini contents: the model's own
+ * function-call part, then the results. Gemini's generateContent
+ * only accepts roles "user" and "model" — function responses travel
+ * as a "user"-role message. The older "function" role is rejected
+ * with HTTP 400 ("Role 'function' is not supported") by current
+ * models, which used to fail every tool-using Copilot reply.
+ * Exported for tests.
+ */
+export function appendToolRound(
+  contents: GeminiContent[],
+  calls: { name: string; args: unknown }[],
+  outcomes: { name: string; ok: boolean; result: unknown; error?: string }[]
+): void {
+  contents.push({
+    role: "model",
+    parts: calls.map((call) => ({
+      functionCall: { name: call.name, args: call.args },
+    })),
+  });
+  contents.push({
+    role: "user",
+    parts: outcomes.map((outcome) => ({
+      functionResponse: {
+        name: outcome.name,
+        response: outcome.ok
+          ? { result: outcome.result }
+          : { error: outcome.error ?? "The tool failed." },
+      },
+    })),
+  });
+}
+
 export async function POST(request: Request): Promise<Response> {
   try {
     let body: unknown;
@@ -204,24 +237,17 @@ export async function POST(request: Request): Promise<Response> {
         if (reply.functionCalls.length === 0) break;
 
         // Feed the model's own function-call part back, then the results.
-        const callParts = reply.functionCalls.map((call) => ({
-          functionCall: { name: call.name, args: call.args },
-        }));
-        contents.push({ role: "model", parts: callParts });
-
-        const responseParts = reply.functionCalls.map((call) => {
+        const outcomes = reply.functionCalls.map((call) => {
           const outcome = executeToolCall(call.name, call.args);
           toolCalls.push({ name: call.name, args: call.args, result: outcome.result });
           return {
-            functionResponse: {
-              name: call.name,
-              response: outcome.ok
-                ? { result: outcome.result }
-                : { error: outcome.error ?? "The tool failed." },
-            },
+            name: call.name,
+            ok: outcome.ok,
+            result: outcome.result,
+            error: outcome.error,
           };
         });
-        contents.push({ role: "function", parts: responseParts });
+        appendToolRound(contents, reply.functionCalls, outcomes);
 
         // If the model only called tools and gave no text, loop for
         // the final answer. If this was the last round, finalText
@@ -231,14 +257,16 @@ export async function POST(request: Request): Promise<Response> {
       // Log the provider's own status server-side (Vercel logs) so
       // the real cause is visible there. The user only ever sees
       // the friendly message below — never the key or raw details.
-      // A 400/401/403 almost always means the key itself: wrong,
-      // expired, or restricted to certain websites or IP addresses
-      // in Google AI Studio.
+      // The "key rejected" message is only for errors that actually
+      // mention the API key: a bare 400 can also be a malformed
+      // request (that is how a wrong message role used to surface),
+      // and blaming the key for it sends everyone down the wrong
+      // path — as happened on 30 Nov 2026.
       if (error instanceof GeminiProviderError) {
         console.error(
           `Copilot provider error: HTTP ${error.status} — ${error.message}`
         );
-        if (error.status === 400 || error.status === 401 || error.status === 403) {
+        if (error.message.toLowerCase().includes("api key")) {
           return Response.json(
             {
               ok: false,

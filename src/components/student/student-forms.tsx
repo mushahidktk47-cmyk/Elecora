@@ -5,8 +5,11 @@ import { useRouter } from "next/navigation";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
+import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
+import { Badge } from "@/components/ui/badge";
 import {
   createCourse,
+  updateCourse,
   deleteCourse,
   createAssignment,
   setAssignmentDone,
@@ -121,6 +124,139 @@ export function DeleteCourseButton({ courseId }: { courseId: string }) {
     >
       Delete
     </Button>
+  );
+}
+
+/**
+ * One course card with inline editing. The Edit button opens the
+ * same four fields as the create form, prefilled; Save calls the
+ * existing updateCourse action. Deleting a course also removes
+ * its assignments, study tasks, flashcards and notes (see
+ * deleteCourse) — the confirm step is the button itself, as with
+ * the other delete buttons on this page.
+ */
+export function CourseCard({
+  course,
+  assignmentCount,
+  taskCount,
+}: {
+  course: { id: string; name: string; code: string | null; semester: string; academicYear: string };
+  assignmentCount: number;
+  taskCount: number;
+}) {
+  const router = useRouter();
+  const [isPending, startTransition] = useTransition();
+  const [editing, setEditing] = useState(false);
+  const [name, setName] = useState(course.name);
+  const [code, setCode] = useState(course.code ?? "");
+  const [semester, setSemester] = useState(course.semester);
+  const [academicYear, setAcademicYear] = useState(course.academicYear);
+  const [error, setError] = useState<string | undefined>();
+
+  function cancel() {
+    setEditing(false);
+    setName(course.name);
+    setCode(course.code ?? "");
+    setSemester(course.semester);
+    setAcademicYear(course.academicYear);
+    setError(undefined);
+  }
+
+  if (editing) {
+    return (
+      <Card>
+        <CardContent className="flex flex-col gap-3 p-6">
+          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+            <div className="flex flex-col gap-1.5">
+              <Label htmlFor={`edit-course-name-${course.id}`}>Course name</Label>
+              <Input
+                id={`edit-course-name-${course.id}`}
+                value={name}
+                onChange={(e) => setName(e.target.value)}
+              />
+            </div>
+            <div className="flex flex-col gap-1.5">
+              <Label htmlFor={`edit-course-code-${course.id}`}>Course code (optional)</Label>
+              <Input
+                id={`edit-course-code-${course.id}`}
+                value={code}
+                onChange={(e) => setCode(e.target.value)}
+              />
+            </div>
+            <div className="flex flex-col gap-1.5">
+              <Label htmlFor={`edit-course-semester-${course.id}`}>Semester</Label>
+              <Input
+                id={`edit-course-semester-${course.id}`}
+                value={semester}
+                onChange={(e) => setSemester(e.target.value)}
+              />
+            </div>
+            <div className="flex flex-col gap-1.5">
+              <Label htmlFor={`edit-course-year-${course.id}`}>Academic year</Label>
+              <Input
+                id={`edit-course-year-${course.id}`}
+                value={academicYear}
+                onChange={(e) => setAcademicYear(e.target.value)}
+              />
+            </div>
+          </div>
+          <div className="flex gap-2">
+            <Button
+              type="button"
+              disabled={
+                isPending || name.trim() === "" || semester.trim() === "" || academicYear.trim() === ""
+              }
+              onClick={() =>
+                startTransition(async () => {
+                  const result = await updateCourse(course.id, {
+                    name,
+                    code: code || undefined,
+                    semester,
+                    academicYear,
+                  });
+                  if (!result.success) setError(result.error);
+                  else {
+                    setEditing(false);
+                    router.refresh();
+                  }
+                })
+              }
+            >
+              {isPending ? "Saving…" : "Save changes"}
+            </Button>
+            <Button type="button" variant="outline" disabled={isPending} onClick={cancel}>
+              Cancel
+            </Button>
+          </div>
+          <FormError message={error} />
+        </CardContent>
+      </Card>
+    );
+  }
+
+  return (
+    <Card>
+      <CardHeader className="gap-2 pb-2">
+        <div className="flex items-start justify-between gap-2">
+          <CardTitle className="text-base">{course.name}</CardTitle>
+          <span className="flex shrink-0 items-center gap-1">
+            <Button type="button" variant="ghost" size="sm" onClick={() => setEditing(true)}>
+              Edit
+            </Button>
+            <DeleteCourseButton courseId={course.id} />
+          </span>
+        </div>
+        <div className="flex flex-wrap gap-2">
+          {course.code ? <Badge variant="outline">{course.code}</Badge> : null}
+          <Badge variant="secondary">{course.semester}</Badge>
+          <Badge variant="outline">{course.academicYear}</Badge>
+        </div>
+      </CardHeader>
+      <CardContent className="pt-0 text-sm text-muted-foreground">
+        {assignmentCount} assignment{assignmentCount === 1 ? "" : "s"} · {taskCount} study task
+        {taskCount === 1 ? "" : "s"}
+      </CardContent>
+    </Card>
   );
 }
 

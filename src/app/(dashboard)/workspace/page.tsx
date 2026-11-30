@@ -10,7 +10,7 @@ import {
   listCompletedLessons,
 } from "@/lib/workspace/personal";
 import type { CollectionItemType } from "@/lib/workspace/item-types";
-import { listCourses } from "@/lib/student/actions";
+import { listCourses, listRecentPracticeAttempts } from "@/lib/student/actions";
 import { getCalculatorBySlug } from "@/calculations/registry";
 import { getLearnTopicBySlug, learnTopics } from "@/content/learn/topics";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
@@ -21,9 +21,9 @@ import { cn } from "@/lib/utils";
 import {
   CollectionForm,
   NoteForm,
+  NoteCard,
   DeleteCollectionButton,
   RemoveCollectionItemButton,
-  DeleteNoteButton,
   RemoveFavoriteButton,
 } from "@/components/workspace/workspace-forms";
 
@@ -88,7 +88,7 @@ export default async function WorkspacePage({ searchParams }: WorkspacePageProps
     );
   }
 
-  const [collections, notes, favorites, completedSlugs, calculations, blocks, courses] =
+  const [collections, notes, favorites, completedSlugs, calculations, blocks, courses, attempts] =
     await Promise.all([
       listCollections(),
       listNotes(),
@@ -97,6 +97,7 @@ export default async function WorkspacePage({ searchParams }: WorkspacePageProps
       listSavedCalculations(),
       listVerifiedBlocks(),
       listCourses(),
+      listRecentPracticeAttempts(),
     ]);
 
   // Recent AI conversations (read directly; the Copilot owns the
@@ -134,6 +135,37 @@ export default async function WorkspacePage({ searchParams }: WorkspacePageProps
   const visibleCollections = collections.filter((c) => matches(c.name));
   const visibleNotes = notes.filter((n) => matches(n.title) || matches(n.body));
 
+  /** Resolve a favorite to its title and link — shared by the list, the search filter and Recent activity. */
+  const favoriteLabel = (favorite: (typeof favorites)[number]) => {
+    if (favorite.itemType === "calculator") {
+      return {
+        title: getCalculatorBySlug(favorite.itemId)?.name ?? favorite.itemId,
+        href: `/calculators/${favorite.itemId}`,
+      };
+    }
+    if (favorite.itemType === "lesson") {
+      return {
+        title: getLearnTopicBySlug(favorite.itemId)?.title ?? favorite.itemId,
+        href: `/learn/${favorite.itemId}`,
+      };
+    }
+    if (favorite.itemType === "saved_calculation") {
+      return {
+        title: calculationById.get(favorite.itemId)?.title ?? favorite.itemId,
+        href: `/saved/${favorite.itemId}`,
+      };
+    }
+    return {
+      title: blockById.get(favorite.itemId)?.title ?? favorite.itemId,
+      href: `/blocks/${favorite.itemId}`,
+    };
+  };
+  const visibleFavorites = favorites.filter((f) => matches(favoriteLabel(f).title));
+
+  // Recent activity is a merged, time-ordered list of the user's
+  // own recent work — saved calculations, blocks, notes, Copilot
+  // conversations, collections, favorites and practice attempts —
+  // not a log table. Each source contributes its newest rows.
   const recentActivity = [
     ...calculations.slice(0, 5).map((c) => ({
       kind: "Saved calculation",
@@ -159,7 +191,29 @@ export default async function WorkspacePage({ searchParams }: WorkspacePageProps
       href: `/tutor?conversation=${c.id}`,
       at: c.updatedAt,
     })),
+    ...collections.slice(0, 5).map((c) => ({
+      kind: "Collection",
+      title: c.name,
+      href: "/workspace",
+      at: c.createdAt,
+    })),
+    ...favorites.slice(0, 5).map((f) => ({
+      kind: "Favorite",
+      title: favoriteLabel(f).title,
+      href: favoriteLabel(f).href,
+      at: f.createdAt,
+    })),
+    ...attempts.slice(0, 5).map((a) => {
+      const topic = getLearnTopicBySlug(a.topicSlug);
+      return {
+        kind: "Practice attempt",
+        title: `${topic?.title ?? a.topicSlug} — ${a.correct ? "answered correctly" : "answered incorrectly"}`,
+        href: `/learn/${a.topicSlug}/practice`,
+        at: a.createdAt,
+      };
+    }),
   ]
+    .filter((a) => matches(a.title))
     .sort((a, b) => new Date(b.at).getTime() - new Date(a.at).getTime())
     .slice(0, 8);
 
@@ -187,9 +241,12 @@ export default async function WorkspacePage({ searchParams }: WorkspacePageProps
             Search
           </button>
           {query !== "" ? (
-            <Link href="/workspace" className={cn(buttonVariants({ variant: "ghost" }))}>
+            // A plain anchor, not next/link: the client-side Link
+            // did not reliably drop the ?q= query in QA (the URL
+            // stayed on the search). A full navigation always does.
+            <a href="/workspace" className={cn(buttonVariants({ variant: "ghost" }))}>
               Clear
-            </Link>
+            </a>
           ) : null}
         </form>
       </section>
@@ -289,29 +346,12 @@ export default async function WorkspacePage({ searchParams }: WorkspacePageProps
               const course = courses.find((c) => c.id === note.courseId);
               const lesson = note.lessonSlug ? getLearnTopicBySlug(note.lessonSlug) : null;
               return (
-                <Card key={note.id}>
-                  <CardContent className="flex flex-col gap-2 p-6">
-                    <div className="flex items-start justify-between gap-2">
-                      <p className="font-medium">{note.title}</p>
-                      <DeleteNoteButton noteId={note.id} />
-                    </div>
-                    {note.body ? (
-                      <p className="whitespace-pre-wrap text-sm leading-relaxed text-muted-foreground">
-                        {note.body}
-                      </p>
-                    ) : null}
-                    <div className="flex flex-wrap gap-2">
-                      {course ? <Badge variant="outline">{course.name}</Badge> : null}
-                      {lesson ? (
-                        <Link href={`/learn/${lesson.slug}`}>
-                          <Badge variant="outline" className="hover:border-primary">
-                            Lesson: {lesson.title}
-                          </Badge>
-                        </Link>
-                      ) : null}
-                    </div>
-                  </CardContent>
-                </Card>
+                <NoteCard
+                  key={note.id}
+                  note={note}
+                  courseName={course?.name ?? null}
+                  lesson={lesson ? { slug: lesson.slug, title: lesson.title } : null}
+                />
               );
             })}
           </div>
@@ -321,29 +361,18 @@ export default async function WorkspacePage({ searchParams }: WorkspacePageProps
       {/* Favorites */}
       <section className="flex flex-col gap-4">
         <h2 className="text-lg font-semibold tracking-tight">Favorites</h2>
-        {favorites.length === 0 ? (
+        {visibleFavorites.length === 0 ? (
           <Card>
             <CardContent className="p-6 text-sm text-muted-foreground">
-              Nothing favorited yet. Favorite a calculator or a lesson to find it here quickly.
+              {query !== ""
+                ? "No favorites match your search."
+                : "Nothing favorited yet. Favorite a calculator or a lesson to find it here quickly."}
             </CardContent>
           </Card>
         ) : (
           <div className="flex flex-col gap-2">
-            {favorites.map((favorite) => {
-              const label =
-                favorite.itemType === "calculator"
-                  ? {
-                      title: getCalculatorBySlug(favorite.itemId)?.name ?? favorite.itemId,
-                      href: `/calculators/${favorite.itemId}`,
-                    }
-                  : favorite.itemType === "lesson"
-                    ? {
-                        title: getLearnTopicBySlug(favorite.itemId)?.title ?? favorite.itemId,
-                        href: `/learn/${favorite.itemId}`,
-                      }
-                    : favorite.itemType === "saved_calculation"
-                      ? { title: calculationById.get(favorite.itemId)?.title ?? favorite.itemId, href: `/saved/${favorite.itemId}` }
-                      : { title: blockById.get(favorite.itemId)?.title ?? favorite.itemId, href: `/blocks/${favorite.itemId}` };
+            {visibleFavorites.map((favorite) => {
+              const label = favoriteLabel(favorite);
               return (
                 <Card key={favorite.id}>
                   <CardContent className="flex items-center justify-between gap-2 p-4">
@@ -399,8 +428,9 @@ export default async function WorkspacePage({ searchParams }: WorkspacePageProps
         {recentActivity.length === 0 ? (
           <Card>
             <CardContent className="p-6 text-sm text-muted-foreground">
-              Nothing yet. Save a calculation, write a note, or ask the Copilot a question and it
-              will show up here.
+              {query !== ""
+                ? "No recent activity matches your search."
+                : "Nothing yet. Save a calculation, write a note, or ask the Copilot a question and it will show up here."}
             </CardContent>
           </Card>
         ) : (

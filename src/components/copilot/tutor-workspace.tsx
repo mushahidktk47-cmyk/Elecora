@@ -415,7 +415,7 @@ export function TutorWorkspace({
                           : "self-start bg-muted"
                       )}
                     >
-                      <p className="whitespace-pre-wrap text-sm">{message.content}</p>
+                      <p className="whitespace-pre-wrap break-words text-sm">{message.content}</p>
                       {message.role === "assistant" && (
                         <div className="mt-1 flex flex-wrap items-center gap-2">
                           {message.toolNames.length > 0 && (

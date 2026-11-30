@@ -56,7 +56,11 @@ export function notConnectedResponse(): Response {
 }
 
 export interface GeminiContent {
-  role: "user" | "model" | "function";
+  // Gemini's generateContent only accepts "user" and "model" here.
+  // Function responses are sent as "user"-role parts (see
+  // appendToolRound in the copilot route) — the old "function"
+  // role is rejected with HTTP 400 by current models.
+  role: "user" | "model";
   parts: Record<string, unknown>[];
 }
 

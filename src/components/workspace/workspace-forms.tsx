@@ -1,10 +1,13 @@
 "use client";
 
+import Link from "next/link";
 import { useState, useTransition } from "react";
 import { useRouter } from "next/navigation";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
+import { Card, CardContent } from "@/components/ui/card";
+import { Badge } from "@/components/ui/badge";
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import {
   createCollection,
@@ -12,6 +15,7 @@ import {
   removeCollectionItem,
   addCollectionItem,
   createNote,
+  updateNote,
   deleteNote,
   removeFavorite,
   linkCalculationToCourse,
@@ -225,6 +229,116 @@ export function DeleteNoteButton({ noteId }: { noteId: string }) {
     >
       Delete
     </Button>
+  );
+}
+
+/**
+ * One note card with inline editing. The Edit button opens the
+ * title and body prefilled; Save calls the existing updateNote
+ * action. Notes linked to a lesson or a course keep those links —
+ * editing only changes the title and body.
+ */
+export function NoteCard({
+  note,
+  courseName,
+  lesson,
+}: {
+  note: { id: string; title: string; body: string };
+  courseName: string | null;
+  lesson: { slug: string; title: string } | null;
+}) {
+  const router = useRouter();
+  const [isPending, startTransition] = useTransition();
+  const [editing, setEditing] = useState(false);
+  const [title, setTitle] = useState(note.title);
+  const [body, setBody] = useState(note.body);
+  const [error, setError] = useState<string | undefined>();
+
+  function cancel() {
+    setEditing(false);
+    setTitle(note.title);
+    setBody(note.body);
+    setError(undefined);
+  }
+
+  if (editing) {
+    return (
+      <Card>
+        <CardContent className="flex flex-col gap-3 p-6">
+          <div className="flex flex-col gap-1.5">
+            <Label htmlFor={`edit-note-title-${note.id}`}>Note title</Label>
+            <Input
+              id={`edit-note-title-${note.id}`}
+              value={title}
+              onChange={(e) => setTitle(e.target.value)}
+            />
+          </div>
+          <div className="flex flex-col gap-1.5">
+            <Label htmlFor={`edit-note-body-${note.id}`}>Note</Label>
+            <textarea
+              id={`edit-note-body-${note.id}`}
+              value={body}
+              onChange={(e) => setBody(e.target.value)}
+              rows={4}
+              className="flex w-full rounded-md border border-input bg-background px-3 py-2 text-sm shadow-xs outline-none placeholder:text-muted-foreground"
+            />
+          </div>
+          <div className="flex gap-2">
+            <Button
+              type="button"
+              disabled={isPending || title.trim() === ""}
+              onClick={() =>
+                startTransition(async () => {
+                  const result = await updateNote(note.id, { title, body });
+                  if (!result.success) setError(result.error);
+                  else {
+                    setEditing(false);
+                    router.refresh();
+                  }
+                })
+              }
+            >
+              {isPending ? "Saving…" : "Save changes"}
+            </Button>
+            <Button type="button" variant="outline" disabled={isPending} onClick={cancel}>
+              Cancel
+            </Button>
+          </div>
+          <FormError message={error} />
+        </CardContent>
+      </Card>
+    );
+  }
+
+  return (
+    <Card>
+      <CardContent className="flex flex-col gap-2 p-6">
+        <div className="flex items-start justify-between gap-2">
+          <p className="font-medium">{note.title}</p>
+          <span className="flex shrink-0 items-center gap-1">
+            <Button type="button" variant="ghost" size="sm" onClick={() => setEditing(true)}>
+              Edit
+            </Button>
+            <DeleteNoteButton noteId={note.id} />
+          </span>
+        </div>
+        {note.body ? (
+          <p className="whitespace-pre-wrap break-words text-sm leading-relaxed text-muted-foreground">
+            {note.body}
+          </p>
+        ) : null}
+        <div className="flex flex-wrap gap-2">
+          {courseName ? <Badge variant="outline">{courseName}</Badge> : null}
+          {lesson ? (
+            <Link href={`/learn/${lesson.slug}`}>
+              <Badge variant="outline" className="hover:border-primary">
+                Lesson: {lesson.title}
+              </Badge>
+            </Link>
+          ) : null}
+        </div>
+      </CardContent>
+    </Card>
   );
 }
 
