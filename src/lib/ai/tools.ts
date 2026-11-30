@@ -170,12 +170,25 @@ function calculateTool(args: unknown): ToolCallResult {
     return { ok: false, result: null, error: outcome.message };
   }
 
+  // The stored result carries everything the UI needs to show the
+  // calculation as verified — the validated inputs actually used,
+  // plus the value, unit and formula from the deterministic engine.
+  // (The omitted "solve for" field parses to undefined and is
+  // dropped here so the stored JSON only holds real inputs.)
+  const inputsUsed: Record<string, unknown> = {};
+  if (isRecord(parsed.data)) {
+    for (const [key, value] of Object.entries(parsed.data)) {
+      if (value !== undefined) inputsUsed[key] = value;
+    }
+  }
+
   return {
     ok: true,
     result: {
       calculator: definition.name,
       slug: definition.slug,
       calculatorVersion: definition.calculatorVersion,
+      inputs: inputsUsed,
       result: outcome.data,
     },
   };

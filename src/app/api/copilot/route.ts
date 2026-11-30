@@ -2,7 +2,9 @@
  * AI Copilot API route (Stage 2): POST /api/copilot
  *
  * Flow: authenticate (401 if signed out) → validate the body →
- * rate-limit (20 messages/hour per user, 429) → check the provider
+ * rate-limit (20 messages/hour per user, shared Supabase store so
+ * it holds across serverless instances, 429; fails open to the
+ * in-memory limiter if the store is unreachable) → check the provider
  * is connected (503 `not_connected` when no Gemini key — nothing is
  * persisted on that path, and no fake assistant message is ever
  * created) → load or create the conversation and persist the user's
@@ -21,8 +23,9 @@
 
 import { createClient } from "@/lib/supabase/server";
 import { getCopilotMode, isCopilotModeId } from "@/lib/ai/prompts/modes";
+import { modeMismatchMessage } from "@/lib/copilot/mode-lock";
 import { executeToolCall } from "@/lib/ai/tools";
-import { checkCopilotRateLimit } from "@/lib/ai/rate-limit";
+import { checkCopilotRateLimitWithFallback } from "@/lib/ai/rate-limit";
 import {
   generateContent,
   GeminiProviderError,
@@ -158,7 +161,12 @@ export async function POST(request: Request): Promise<Response> {
     const userId = claimsData.claims.sub as string;
     const copilotMode = getCopilotMode(mode)!;
 
-    const rate = checkCopilotRateLimit(userId);
+    // Shared rate limit (Supabase-backed, so it holds across
+    // serverless instances). If the store is unreachable the check
+    // fails open to the in-memory limiter instead of blocking the
+    // user — see checkCopilotRateLimitWithFallback. Auth (401) has
+    // already run above, so this only ever sees signed-in users.
+    const rate = await checkCopilotRateLimitWithFallback(supabase, userId);
     if (!rate.allowed) {
       return Response.json(
         {
@@ -183,7 +191,7 @@ export async function POST(request: Request): Promise<Response> {
     if (conversationId) {
       const { data, error } = await supabase
         .from("ai_conversations")
-        .select("id, user_id")
+        .select("id, user_id, mode")
         .eq("id", conversationId)
         .eq("user_id", userId)
         .single();
@@ -193,6 +201,12 @@ export async function POST(request: Request): Promise<Response> {
           { ok: false, error: "not_found", message: "That conversation could not be found." },
           { status: 404 }
         );
+      }
+      // P4 — the mode is locked at creation: a request for an
+      // existing conversation must use the mode stored on its row.
+      const mismatch = modeMismatchMessage(data.mode, copilotMode.id);
+      if (mismatch) {
+        return Response.json({ ok: false, error: "mode_locked", message: mismatch }, { status: 400 });
       }
       conversationRowId = data.id as string;
     } else {
@@ -253,7 +267,16 @@ export async function POST(request: Request): Promise<Response> {
     ];
 
     // --- Call Gemini, executing tool calls server-side ---
-    const toolCalls: { name: string; args: unknown; result: unknown }[] = [];
+    // Each stored call keeps its success/failure status (`ok` and
+    // `error`) alongside the result — the UI badge is driven by this
+    // stored status, never by the model's words (P1+P5).
+    const toolCalls: {
+      name: string;
+      args: unknown;
+      ok: boolean;
+      result: unknown;
+      error?: string;
+    }[] = [];
     let finalText = "";
     try {
       for (let round = 0; round < MAX_TOOL_ROUNDS; round++) {
@@ -266,7 +289,13 @@ export async function POST(request: Request): Promise<Response> {
         // Feed the model's own function-call part back, then the results.
         const outcomes = reply.functionCalls.map((call) => {
           const outcome = executeToolCall(call.name, call.args);
-          toolCalls.push({ name: call.name, args: call.args, result: outcome.result });
+          toolCalls.push({
+            name: call.name,
+            args: call.args,
+            ok: outcome.ok,
+            result: outcome.result,
+            ...(outcome.error ? { error: outcome.error } : {}),
+          });
           return {
             name: call.name,
             ok: outcome.ok,

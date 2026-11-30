@@ -4,6 +4,10 @@ import { z } from "zod";
 import { createClient } from "@/lib/supabase/server";
 import { getLearnTopicBySlug } from "@/content/learn/topics";
 import { verifyPracticeAnswer } from "./practice-answers";
+import {
+  aggregatePracticeAttemptsByTopic,
+  type PerTopicPracticeStats,
+} from "@/lib/quizzes/quiz-summary";
 
 /**
  * Student Hub — Server Actions (Stage 2).
@@ -610,4 +614,51 @@ export async function getPracticeStats(): Promise<PracticeStats> {
   const total = data.length;
   const correct = data.filter((row) => Boolean(row.correct)).length;
   return { total, correct, accuracy: total === 0 ? null : Math.round((correct / total) * 100) };
+}
+
+/**
+ * Per-topic practice stats for the /quizzes page — the same
+ * practice_attempts rows getPracticeStats() reads, plus topic_slug
+ * (the column listRecentPracticeAttempts() already selects), so no
+ * new query shape. Topics with no attempts are absent; the page
+ * reads that as "not attempted yet".
+ */
+export async function getPracticeStatsByTopic(): Promise<
+  Record<string, PerTopicPracticeStats>
+> {
+  const supabase = await createClient();
+  const userId = await getUserId();
+  if (!userId) return {};
+  const { data, error } = await supabase
+    .from("practice_attempts")
+    .select("topic_slug, correct");
+  if (error || !data) return {};
+  return aggregatePracticeAttemptsByTopic(
+    data.map((row) => ({
+      topicSlug: row.topic_slug as string,
+      correct: Boolean(row.correct),
+    }))
+  );
+}
+
+/**
+ * Clears the caller's practice history only: every row in
+ * practice_attempts belonging to the authenticated user.
+ * lesson_progress is never touched — completed lessons are kept.
+ */
+export async function clearPracticeHistory(): Promise<ActionResult> {
+  const supabase = await createClient();
+  const userId = await getUserId();
+  if (!userId) return notSignedIn();
+  const { data, error } = await supabase
+    .from("practice_attempts")
+    .delete()
+    .eq("user_id", userId)
+    .select("id");
+  if (error) {
+    if (isMissingTable(error)) return notSetUp();
+    return { success: false, error: "Could not clear your practice history." };
+  }
+  if (!data || data.length === 0) return notFound("practice history");
+  return { success: true };
 }

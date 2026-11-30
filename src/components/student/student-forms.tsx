@@ -19,6 +19,7 @@ import {
   deleteStudyTask,
   createFlashcard,
   deleteFlashcard,
+  clearPracticeHistory,
 } from "@/lib/student/actions";
 
 function FormError({ message }: { message?: string }) {
@@ -618,6 +619,66 @@ export function DeleteFlashcardButton({ flashcardId }: { flashcardId: string }) 
     >
       Delete
     </Button>
+  );
+}
+
+/**
+ * Two-click clear, following the DeleteBlockButton pattern.
+ * Clearing removes the user's recorded practice answers only —
+ * completed lessons are kept.
+ */
+export function ClearPracticeHistoryButton() {
+  const router = useRouter();
+  const [isPending, startTransition] = useTransition();
+  const [confirming, setConfirming] = useState(false);
+  const [error, setError] = useState<string | undefined>();
+
+  if (confirming) {
+    return (
+      <div className="flex flex-col gap-2">
+        <p className="text-xs font-medium">Clear practice history?</p>
+        <p className="text-xs text-muted-foreground">
+          This clears your practice answers only. Your completed lessons are kept.
+        </p>
+        <div className="flex gap-2">
+          <Button
+            type="button"
+            variant="destructive"
+            size="sm"
+            disabled={isPending}
+            onClick={() =>
+              startTransition(async () => {
+                const result = await clearPracticeHistory();
+                if (result.success) {
+                  setConfirming(false);
+                  router.refresh();
+                } else {
+                  setError(result.error);
+                  setConfirming(false);
+                }
+              })
+            }
+          >
+            {isPending ? "Clearing…" : "Yes, clear it"}
+          </Button>
+          <Button type="button" variant="ghost" size="sm" onClick={() => setConfirming(false)}>
+            Cancel
+          </Button>
+        </div>
+        <FormError message={error} />
+      </div>
+    );
+  }
+
+  return (
+    <div className="flex flex-col gap-2">
+      <div>
+        <Button type="button" variant="outline" size="sm" onClick={() => setConfirming(true)}>
+          Clear practice history
+        </Button>
+      </div>
+      <FormError message={error} />
+    </div>
   );
 }
 

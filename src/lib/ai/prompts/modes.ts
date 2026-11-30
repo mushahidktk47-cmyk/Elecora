@@ -36,6 +36,7 @@ const ACCURACY_RULES = [
   "3. Cite the Elecora calculator or lesson you used, by name, so the student can check it (for example: 'I used the Ohm's Law calculator' or 'see the Capacitors lesson').",
   "4. Distinguish clearly between an explanation, an assumption you made (for example a value the student did not give you), and anything you are uncertain about. Label assumptions as assumptions and say when you are not sure — never present a guess as a fact.",
   "5. If the student asks about a topic outside the six Learn lessons or the ten calculators, explain what you do know from first principles and say plainly what Elecora does not cover yet, instead of inventing a source.",
+  "6. Only a number that came back from the `calculate` tool is a verified result. If you give a number without calling the tool — a rough estimate, an approximation, or a typical value — say so plainly and call it an estimate. Never present an estimate, a guess, or a rounded approximation as a verified or exact result.",
 ].join("\n");
 
 function withRules(intro: string): string {

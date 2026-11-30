@@ -14,6 +14,10 @@ import {
   type CopilotToolName,
 } from "@/lib/ai/prompts/suggested-follow-ups";
 import {
+  deriveCalculationStatus,
+  formatCalculationInputs,
+} from "@/lib/ai/verified-calculations";
+import {
   createConversation,
   deleteConversation,
   getConversation,
@@ -21,6 +25,7 @@ import {
   type ConversationSummary,
 } from "@/lib/copilot/conversations";
 import { saveResponseAsNote } from "@/lib/copilot/notes";
+import { resolveModeToSend } from "@/lib/copilot/mode-lock";
 import { cn } from "@/lib/utils";
 
 interface ChatMessage {
@@ -28,6 +33,8 @@ interface ChatMessage {
   role: "user" | "assistant";
   content: string;
   toolNames: string[];
+  /** Raw stored tool calls for this message (drives the verified-calculation badge). */
+  toolCalls: unknown;
 }
 
 interface TutorWorkspaceProps {
@@ -121,6 +128,7 @@ export function TutorWorkspace({
         role: m.role,
         content: m.content,
         toolNames: toolNamesFrom(m.toolCalls),
+        toolCalls: m.toolCalls,
       }))
     );
   }
@@ -154,11 +162,20 @@ export function TutorWorkspace({
     }
     setError(null);
     setSending(true);
+    // P4 — mode lock: for an existing conversation the mode sent is
+    // always the mode stored on that conversation, never the picker's
+    // local state, so the interface and the stored data agree.
+    const storedMode = selectedId
+      ? conversations.find((c) => c.id === selectedId)?.mode
+      : undefined;
+    const modeToSend = resolveModeToSend(selectedId, storedMode, mode);
+    if (modeToSend !== mode) setMode(modeToSend);
     const userMessage: ChatMessage = {
       id: `local-${Date.now()}`,
       role: "user",
       content: question,
       toolNames: [],
+      toolCalls: null,
     };
     setMessages((prev) => [...prev, userMessage]);
     setInput("");
@@ -169,7 +186,7 @@ export function TutorWorkspace({
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           conversationId: selectedId ?? undefined,
-          mode,
+          mode: modeToSend,
           message: question,
         }),
       });
@@ -177,7 +194,7 @@ export function TutorWorkspace({
         ok: boolean;
         reply?: string;
         conversationId?: string;
-        toolCalls?: { name: string }[];
+        toolCalls?: unknown;
         error?: string;
         message?: string;
       };
@@ -189,14 +206,15 @@ export function TutorWorkspace({
         id: `local-assistant-${Date.now()}`,
         role: "assistant",
         content: data.reply,
-        toolNames: (data.toolCalls ?? []).map((call) => call.name),
+        toolNames: toolNamesFrom(data.toolCalls),
+        toolCalls: data.toolCalls ?? null,
       };
       setMessages((prev) => [...prev, assistantMessage]);
       if (data.conversationId && data.conversationId !== selectedId) {
         const summary: ConversationSummary = {
           id: data.conversationId,
           title: question.slice(0, 80),
-          mode,
+          mode: modeToSend,
           updatedAt: new Date().toISOString(),
         };
         setConversations((prev) => [
@@ -293,8 +311,20 @@ export function TutorWorkspace({
 
       <div>
         <p className="mb-2 text-sm font-medium">Mode</p>
-        <ModeSelector modes={MODE_OPTIONS} value={mode} onChange={setMode} aria-label="Copilot mode" />
-        <p className="mt-2 text-sm text-muted-foreground">{selectedMode.description}</p>
+        <ModeSelector
+          modes={MODE_OPTIONS}
+          value={mode}
+          onChange={setMode}
+          aria-label="Copilot mode"
+          disabled={messages.length > 0}
+        />
+        {messages.length > 0 ? (
+          <p className="mt-2 text-sm text-muted-foreground">
+            Mode is set for this conversation — start a new chat to use another mode.
+          </p>
+        ) : (
+          <p className="mt-2 text-sm text-muted-foreground">{selectedMode.description}</p>
+        )}
       </div>
 
       <div className="flex flex-col gap-6 lg:flex-row">
@@ -405,53 +435,92 @@ export function TutorWorkspace({
                 </div>
               ) : (
                 <ul className="flex flex-col gap-4">
-                  {messages.map((message) => (
-                    <li
-                      key={message.id}
-                      className={cn(
-                        "flex flex-col gap-1 rounded-lg p-3",
-                        message.role === "user"
-                          ? "self-end bg-primary text-primary-foreground"
-                          : "self-start bg-muted"
-                      )}
-                    >
-                      <p className="whitespace-pre-wrap break-words text-sm">{message.content}</p>
-                      {message.role === "assistant" && (
-                        <div className="mt-1 flex flex-wrap items-center gap-2">
-                          {message.toolNames.length > 0 && (
-                            <span className="flex gap-1">
-                              {message.toolNames.map((tool) => (
-                                <Badge key={tool} variant="secondary">
-                                  {tool}
-                                </Badge>
-                              ))}
-                            </span>
-                          )}
-                          <Button
-                            size="sm"
-                            variant="ghost"
-                            onClick={() => void copyMessage(message)}
-                          >
-                            {copiedId === message.id ? (
-                              <Check className="mr-1 h-4 w-4" />
-                            ) : (
-                              <Copy className="mr-1 h-4 w-4" />
+                  {messages.map((message) => {
+                    // The badge is driven by the stored tool-call status,
+                    // never by the model's words (P1+P5).
+                    const calcStatus =
+                      message.role === "assistant"
+                        ? deriveCalculationStatus(message.toolCalls)
+                        : { verified: [], failed: [] };
+                    const otherTools = message.toolNames.filter((tool) => tool !== "calculate");
+                    return (
+                      <li
+                        key={message.id}
+                        className={cn(
+                          "flex flex-col gap-1 rounded-lg p-3",
+                          message.role === "user"
+                            ? "self-end bg-primary text-primary-foreground"
+                            : "self-start bg-muted"
+                        )}
+                      >
+                        <p className="whitespace-pre-wrap break-words text-sm">{message.content}</p>
+                        {message.role === "assistant" && (
+                          <div className="mt-1 flex flex-col gap-2">
+                            {calcStatus.verified.map((calc) => (
+                              <div key={`${calc.slug}-${calc.value}`} className="flex flex-col gap-0.5">
+                                <Badge variant="success">✓ Verified calculation</Badge>
+                                <p className="text-sm font-medium">
+                                  {calc.label ? `${calc.label}: ` : ""}
+                                  {calc.value}
+                                  {calc.unit ? ` ${calc.unit}` : ""}
+                                  {" — "}
+                                  {calc.formula}
+                                </p>
+                                <p className="text-xs text-muted-foreground">
+                                  {calc.calculator}
+                                  {formatCalculationInputs(calc.inputs) !== "" &&
+                                    ` · inputs: ${formatCalculationInputs(calc.inputs)}`}
+                                </p>
+                              </div>
+                            ))}
+                            {calcStatus.failed.map((failure, index) => (
+                              <div key={`failed-${index}`} className="flex flex-col gap-0.5">
+                                <Badge variant="destructive">Calculation failed</Badge>
+                                <p className="text-xs text-muted-foreground">{failure.error}</p>
+                              </div>
+                            ))}
+                            {calcStatus.verified.length === 0 && calcStatus.failed.length === 0 && (
+                              <p className="text-xs text-muted-foreground">
+                                AI explanation — not a verified calculation
+                              </p>
                             )}
-                            {copiedId === message.id ? "Copied" : "Copy"}
-                          </Button>
-                          <Button
-                            size="sm"
-                            variant="ghost"
-                            disabled={noteSavedIds.has(message.id)}
-                            onClick={() => void saveNote(message)}
-                          >
-                            <BookmarkPlus className="mr-1 h-4 w-4" />
-                            {noteSavedIds.has(message.id) ? "Saved as note" : "Save as note"}
-                          </Button>
-                        </div>
-                      )}
-                    </li>
-                  ))}
+                            <div className="flex flex-wrap items-center gap-2">
+                              {otherTools.length > 0 && (
+                                <span className="flex gap-1">
+                                  {otherTools.map((tool) => (
+                                    <Badge key={tool} variant="secondary">
+                                      {tool}
+                                    </Badge>
+                                  ))}
+                                </span>
+                              )}
+                              <Button
+                                size="sm"
+                                variant="ghost"
+                                onClick={() => void copyMessage(message)}
+                              >
+                                {copiedId === message.id ? (
+                                  <Check className="mr-1 h-4 w-4" />
+                                ) : (
+                                  <Copy className="mr-1 h-4 w-4" />
+                                )}
+                                {copiedId === message.id ? "Copied" : "Copy"}
+                              </Button>
+                              <Button
+                                size="sm"
+                                variant="ghost"
+                                disabled={noteSavedIds.has(message.id)}
+                                onClick={() => void saveNote(message)}
+                              >
+                                <BookmarkPlus className="mr-1 h-4 w-4" />
+                                {noteSavedIds.has(message.id) ? "Saved as note" : "Save as note"}
+                              </Button>
+                            </div>
+                          </div>
+                        )}
+                      </li>
+                    );
+                  })}
                 </ul>
               )}
 

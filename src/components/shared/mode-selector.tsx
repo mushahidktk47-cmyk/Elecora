@@ -13,6 +13,8 @@ interface ModeSelectorProps<T extends string> {
   onChange: (mode: T) => void;
   /** Accessible name for the group, e.g. "Calculation mode". */
   "aria-label": string;
+  /** When true every option is disabled (e.g. the Copilot mode is locked for a conversation). */
+  disabled?: boolean;
 }
 
 /**
@@ -32,6 +34,7 @@ export function ModeSelector<T extends string>({
   value,
   onChange,
   "aria-label": ariaLabel,
+  disabled = false,
 }: ModeSelectorProps<T>) {
   return (
     <div className="flex flex-wrap gap-2" role="group" aria-label={ariaLabel}>
@@ -42,6 +45,7 @@ export function ModeSelector<T extends string>({
           variant={value === m.id ? "default" : "outline"}
           size="sm"
           aria-pressed={value === m.id}
+          disabled={disabled}
           onClick={() => onChange(m.id)}
         >
           {m.label}

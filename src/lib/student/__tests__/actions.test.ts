@@ -1,5 +1,5 @@
 import { describe, expect, it, vi, beforeEach } from "vitest";
-import { deleteCourse, recordPracticeAttempt } from "@/lib/student/actions";
+import { clearPracticeHistory, deleteCourse, recordPracticeAttempt } from "@/lib/student/actions";
 import { verifyPracticeAnswer } from "@/lib/student/practice-answers";
 
 /**
@@ -192,5 +192,37 @@ describe("deleteCourse — cascade", () => {
     expect(result.success).toBe(false);
     expect(result.error).toContain("could not be found");
     expect(calls.some((c) => c.chain.includes("delete"))).toBe(false);
+  });
+});
+
+describe("clearPracticeHistory — scoped delete", () => {
+  it("deletes only the caller's practice_attempts rows", async () => {
+    canned.rows = { ...canned.rows, practice_attempts: [{ id: "attempt-1" }, { id: "attempt-2" }] };
+    const result = await clearPracticeHistory();
+    expect(result.success).toBe(true);
+
+    const deletes = calls.filter((c) => c.chain.includes("delete"));
+    expect(deletes).toHaveLength(1);
+    expect(deletes[0].table).toBe("practice_attempts");
+    // Scoped to the authenticated user — another user's rows
+    // cannot match this filter.
+    expect(deletes[0].chain).toContain(`eq(user_id=${USER_ID})`);
+    expect(deletes[0].chain.some((c) => c.startsWith("eq(user_id=") && c !== `eq(user_id=${USER_ID})`)).toBe(
+      false
+    );
+  });
+
+  it("does not touch lesson_progress — completed lessons are kept", async () => {
+    canned.rows = { ...canned.rows, practice_attempts: [{ id: "attempt-1" }] };
+    const result = await clearPracticeHistory();
+    expect(result.success).toBe(true);
+    expect(calls.some((c) => c.table === "lesson_progress")).toBe(false);
+  });
+
+  it("reports not found when there is no practice history", async () => {
+    canned.rows = { ...canned.rows, practice_attempts: [] };
+    const result = await clearPracticeHistory();
+    expect(result.success).toBe(false);
+    expect(result.error).toContain("could not be found");
   });
 });

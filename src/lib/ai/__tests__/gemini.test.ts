@@ -77,8 +77,9 @@ describe("generateContent — provider errors", () => {
   it("sends the key trimmed — a pasted key with spaces still works", async () => {
     process.env.GEMINI_API_KEY = "  test-key-with-spaces  ";
     let sentKey: string | undefined;
-    globalThis.fetch = vi.fn(async (_url: unknown, init?: { headers?: Record<string, string> }) => {
-      sentKey = init?.headers?.["x-goog-api-key"];
+    globalThis.fetch = vi.fn(async (_url: unknown, init?: RequestInit) => {
+      const headers = init?.headers as Record<string, string> | undefined;
+      sentKey = headers?.["x-goog-api-key"];
       return okResponse("4 Ω");
     });
     const reply = await generateContent({ systemPrompt: "x", contents: [] });

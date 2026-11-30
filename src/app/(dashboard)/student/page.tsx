@@ -22,6 +22,7 @@ import {
   FlashcardForm,
   DeleteFlashcardButton,
   FlashcardPractice,
+  ClearPracticeHistoryButton,
 } from "@/components/student/student-forms";
 import { GpaCalculator, CgpaCalculator } from "@/components/student/gpa-calculator";
 
@@ -154,6 +155,11 @@ export default async function StudentPage() {
                 ? "Answer practice questions to see your accuracy."
                 : `${practiceStats.correct} correct out of ${practiceStats.total} answered.`}
             </p>
+            {practiceStats.total > 0 ? (
+              <div className="mt-3">
+                <ClearPracticeHistoryButton />
+              </div>
+            ) : null}
           </CardContent>
         </Card>
         <Card>

@@ -58,6 +58,93 @@ describe("executeToolCall — calculate (real registry)", () => {
     expect(outcome.ok).toBe(false);
     expect(outcome.error).toMatch(/Current cannot be zero/);
   });
+
+  it("stores the validated inputs actually used, alongside value, unit and formula", () => {
+    const outcome = executeToolCall("calculate", {
+      slug: "ohms-law",
+      inputs: { voltage: 12, current: 3 },
+    });
+    expect(outcome.ok).toBe(true);
+    const result = outcome.result as {
+      inputs: Record<string, unknown>;
+      result: { value: number; unit: string; formulaUsed: string };
+    };
+    expect(result.inputs).toEqual({ voltage: 12, current: 3 });
+    expect(result.result.value).toBe(4);
+    expect(result.result.unit).toBe("Ω");
+    expect(result.result.formulaUsed).toBe("R = V / I");
+  });
+
+  it("solves series resistance through the tool path: 10 + 20 + 30 = 60 Ω", () => {
+    const outcome = executeToolCall("calculate", {
+      slug: "series-resistance",
+      inputs: { resistances: [10, 20, 30] },
+    });
+    expect(outcome.ok).toBe(true);
+    const result = outcome.result as {
+      inputs: Record<string, unknown>;
+      result: { total: number; unit: string; formulaUsed: string };
+    };
+    expect(result.result.total).toBe(60);
+    expect(result.result.unit).toBe("Ω");
+    expect(result.inputs).toEqual({ resistances: [10, 20, 30] });
+  });
+
+  it("solves parallel resistance through the tool path: 6 Ω || 6 Ω = 3 Ω", () => {
+    const outcome = executeToolCall("calculate", {
+      slug: "parallel-resistance",
+      inputs: { resistances: [6, 6] },
+    });
+    expect(outcome.ok).toBe(true);
+    const result = outcome.result as { result: { total: number; unit: string } };
+    expect(result.result.total).toBe(3);
+    expect(result.result.unit).toBe("Ω");
+  });
+
+  it("solves DC power through the tool path: 230 V × 2 A = 460 W", () => {
+    const outcome = executeToolCall("calculate", {
+      slug: "power",
+      inputs: { voltage: 230, current: 2 },
+    });
+    expect(outcome.ok).toBe(true);
+    const result = outcome.result as {
+      result: { value: number; unit: string; formulaUsed: string };
+    };
+    expect(result.result.value).toBe(460);
+    expect(result.result.unit).toBe("W");
+    expect(result.result.formulaUsed).toBe("P = V × I");
+  });
+
+  it("solves single-phase real power through the tool path: 230 V × 2 A × 0.9 PF = 414 W", () => {
+    const outcome = executeToolCall("calculate", {
+      slug: "single-phase-power",
+      inputs: { mode: "real-power", voltage: 230, current: 2, powerFactor: 0.9 },
+    });
+    expect(outcome.ok).toBe(true);
+    const result = outcome.result as {
+      inputs: Record<string, unknown>;
+      result: { value: number; unit: string; formulaUsed: string; label: string };
+    };
+    expect(result.result.value).toBeCloseTo(414, 10);
+    expect(result.result.unit).toBe("W");
+    expect(result.result.formulaUsed).toBe("P = V × I × PF");
+    expect(result.result.label).toBe("Real Power");
+    expect(result.inputs).toEqual({
+      mode: "real-power",
+      voltage: 230,
+      current: 2,
+      powerFactor: 0.9,
+    });
+  });
+
+  it("rejects negative series resistances instead of inventing a result", () => {
+    const outcome = executeToolCall("calculate", {
+      slug: "series-resistance",
+      inputs: { resistances: [10, -20] },
+    });
+    expect(outcome.ok).toBe(false);
+    expect(outcome.error).toMatch(/cannot be negative/);
+  });
 });
 
 describe("executeToolCall — open_calculator", () => {
