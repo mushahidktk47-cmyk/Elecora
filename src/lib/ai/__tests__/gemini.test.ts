@@ -1,8 +1,10 @@
-import { describe, expect, it, afterEach } from "vitest";
+import { describe, expect, it, afterEach, vi } from "vitest";
 import {
   isCopilotConnected,
   notConnectedResponse,
   NOT_CONNECTED_PAYLOAD,
+  generateContent,
+  GeminiProviderError,
 } from "@/lib/ai/gemini";
 
 /**
@@ -47,5 +49,58 @@ describe("copilot connectivity (no API key)", () => {
     expect(payload.message).toMatch(/not connected yet/);
     // And it contains no reply text at all — no fake assistant message.
     expect("reply" in payload).toBe(false);
+  });
+});
+
+/**
+ * Provider failures must carry the real cause (status + Gemini's
+ * own message) so the route can tell the user what went wrong,
+ * and a key pasted with surrounding whitespace must still work.
+ */
+describe("generateContent — provider errors", () => {
+  const originalKey = process.env.GEMINI_API_KEY;
+  const originalFetch = globalThis.fetch;
+
+  afterEach(() => {
+    globalThis.fetch = originalFetch;
+    if (originalKey === undefined) delete process.env.GEMINI_API_KEY;
+    else process.env.GEMINI_API_KEY = originalKey;
+  });
+
+  function okResponse(text: string) {
+    return new Response(
+      JSON.stringify({ candidates: [{ content: { parts: [{ text }] } }] }),
+      { status: 200, headers: { "Content-Type": "application/json" } }
+    );
+  }
+
+  it("sends the key trimmed — a pasted key with spaces still works", async () => {
+    process.env.GEMINI_API_KEY = "  test-key-with-spaces  ";
+    let sentKey: string | undefined;
+    globalThis.fetch = vi.fn(async (_url: unknown, init?: { headers?: Record<string, string> }) => {
+      sentKey = init?.headers?.["x-goog-api-key"];
+      return okResponse("4 Ω");
+    });
+    const reply = await generateContent({ systemPrompt: "x", contents: [] });
+    expect(reply.text).toBe("4 Ω");
+    expect(sentKey).toBe("test-key-with-spaces");
+  });
+
+  it("a rejected key throws a GeminiProviderError with the status and Gemini's message", async () => {
+    process.env.GEMINI_API_KEY = "bad-key";
+    globalThis.fetch = async () =>
+      new Response(
+        JSON.stringify({ error: { message: "API key not valid. Please pass a valid API key." } }),
+        { status: 400, headers: { "Content-Type": "application/json" } }
+      );
+    let caught: unknown;
+    try {
+      await generateContent({ systemPrompt: "x", contents: [] });
+    } catch (error) {
+      caught = error;
+    }
+    expect(caught).toBeInstanceOf(GeminiProviderError);
+    expect((caught as GeminiProviderError).status).toBe(400);
+    expect((caught as Error).message).toContain("API key not valid");
   });
 });

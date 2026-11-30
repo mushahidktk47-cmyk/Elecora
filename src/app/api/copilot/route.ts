@@ -25,6 +25,7 @@ import { executeToolCall } from "@/lib/ai/tools";
 import { checkCopilotRateLimit } from "@/lib/ai/rate-limit";
 import {
   generateContent,
+  GeminiProviderError,
   isCopilotConnected,
   notConnectedResponse,
   type GeminiContent,
@@ -226,7 +227,55 @@ export async function POST(request: Request): Promise<Response> {
         // the final answer. If this was the last round, finalText
         // stays whatever text was produced (possibly empty).
       }
-    } catch {
+    } catch (error) {
+      // Log the provider's own status server-side (Vercel logs) so
+      // the real cause is visible there. The user only ever sees
+      // the friendly message below — never the key or raw details.
+      // A 400/401/403 almost always means the key itself: wrong,
+      // expired, or restricted to certain websites or IP addresses
+      // in Google AI Studio.
+      if (error instanceof GeminiProviderError) {
+        console.error(
+          `Copilot provider error: HTTP ${error.status} — ${error.message}`
+        );
+        if (error.status === 400 || error.status === 401 || error.status === 403) {
+          return Response.json(
+            {
+              ok: false,
+              error: "provider_error",
+              message:
+                "Gemini rejected the API key. Please check the key saved in Vercel as GEMINI_API_KEY — it may be wrong, expired, or restricted to certain websites or IP addresses.",
+            },
+            { status: 502 }
+          );
+        }
+        if (error.status === 429) {
+          return Response.json(
+            {
+              ok: false,
+              error: "provider_error",
+              message:
+                "Gemini's free limit was reached for now. Please wait a little and try again.",
+            },
+            { status: 502 }
+          );
+        }
+        if (error.status === 404) {
+          return Response.json(
+            {
+              ok: false,
+              error: "provider_error",
+              message: "Gemini could not find the model. Please try again.",
+            },
+            { status: 502 }
+          );
+        }
+      } else {
+        console.error(
+          "Copilot provider error:",
+          error instanceof Error ? error.message : "unknown"
+        );
+      }
       return Response.json(
         {
           ok: false,

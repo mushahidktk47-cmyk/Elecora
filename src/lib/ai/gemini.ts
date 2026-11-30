@@ -25,6 +25,21 @@ export const NOT_CONNECTED_PAYLOAD = {
   message: "AI Copilot is not connected yet — add a Gemini API key to enable it.",
 } as const;
 
+/**
+ * Error thrown when the Gemini API itself rejects a request. The
+ * HTTP status is carried on the error so the route can tell the
+ * user what actually went wrong (bad key, quota, missing model)
+ * instead of one generic "could not be reached" message.
+ */
+export class GeminiProviderError extends Error {
+  status: number;
+  constructor(status: number, message: string) {
+    super(message);
+    this.name = "GeminiProviderError";
+    this.status = status;
+  }
+}
+
 /** 503 Response carrying the not-connected payload. */
 export function notConnectedResponse(): Response {
   return Response.json(NOT_CONNECTED_PAYLOAD, { status: 503 });
@@ -69,7 +84,9 @@ export async function generateContent(options: {
   systemPrompt: string;
   contents: GeminiContent[];
 }): Promise<GeminiReply> {
-  const apiKey = process.env.GEMINI_API_KEY;
+  // Trimmed: a key pasted into Vercel with a trailing space or
+  // newline is otherwise sent verbatim and Gemini rejects it.
+  const apiKey = process.env.GEMINI_API_KEY?.trim();
   if (!apiKey) {
     throw new Error("Gemini API key is not configured.");
   }
@@ -88,7 +105,19 @@ export async function generateContent(options: {
   });
 
   if (!response.ok) {
-    throw new Error(`Gemini request failed with HTTP ${response.status}.`);
+    // Read Gemini's own error message when it gives one, so the
+    // route can report the real cause instead of a bare status.
+    let detail = "";
+    try {
+      const errBody = (await response.json()) as GeminiApiResponse;
+      detail = errBody?.error?.message ?? "";
+    } catch {
+      // Non-JSON error body — the status alone is still useful.
+    }
+    throw new GeminiProviderError(
+      response.status,
+      `Gemini request failed with HTTP ${response.status}${detail ? `: ${detail}` : "."}`
+    );
   }
 
   const data = (await response.json()) as GeminiApiResponse;
