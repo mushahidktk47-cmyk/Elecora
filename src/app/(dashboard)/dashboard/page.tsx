@@ -60,6 +60,30 @@ export default async function DashboardPage() {
         ) : null}
       </section>
 
+      {/* Your spaces — Workspace and Student Hub (Stage 2) */}
+      <section className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+        <Link href="/workspace" className="group block">
+          <Card className="h-full transition-colors group-hover:border-primary/50">
+            <CardHeader>
+              <CardTitle className="text-base">My Workspace</CardTitle>
+              <p className="text-sm text-muted-foreground">
+                Collections, notes, favorites, saved lessons and recent activity.
+              </p>
+            </CardHeader>
+          </Card>
+        </Link>
+        <Link href="/student" className="group block">
+          <Card className="h-full transition-colors group-hover:border-primary/50">
+            <CardHeader>
+              <CardTitle className="text-base">Student Hub</CardTitle>
+              <p className="text-sm text-muted-foreground">
+                Courses, assignments, study tasks, flashcards and learning progress.
+              </p>
+            </CardHeader>
+          </Card>
+        </Link>
+      </section>
+
       {/* Workspace counts — signed-in users only; guests have no data to count */}
       {isSignedIn ? (
         <section aria-label="Your workspace" className="grid grid-cols-1 gap-4 sm:grid-cols-2">
@@ -213,8 +237,9 @@ export default async function DashboardPage() {
       <section className="flex flex-col gap-4">
         <h2 className="text-lg font-semibold tracking-tight">Platform modules</h2>
         <p className="-mt-2 text-sm text-muted-foreground">
-          Elecora is growing into ten connected modules. Two are live today; the rest are
-          planned and shown honestly as such — no dead links.
+          Elecora is growing into ten connected modules.{" "}
+          {platformModules.filter((m) => m.status === "live").length} are live today; the rest
+          are planned and shown honestly as such — no dead links.
         </p>
         <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3">
           {platformModules.map((platformModule) => {

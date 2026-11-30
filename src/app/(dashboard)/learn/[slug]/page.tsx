@@ -1,12 +1,15 @@
 import Link from "next/link";
 import { notFound } from "next/navigation";
 import type { Metadata } from "next";
+import { createClient } from "@/lib/supabase/server";
 import { learnTopics, getLearnTopicBySlug } from "@/content/learn/topics";
 import { getCalculatorBySlug } from "@/calculations/registry";
+import { listCompletedLessons, listFavorites } from "@/lib/workspace/personal";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
 import { buttonVariants } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
+import { MarkCompleteButton, LessonFavoriteButton } from "@/components/learn/lesson-actions";
 
 export function generateStaticParams() {
   return learnTopics.map((topic) => ({ slug: topic.slug }));
@@ -41,6 +44,18 @@ export default async function LearnTopicPage({
   if (!topic) notFound();
 
   const example = topic.workedExample;
+
+  // Stage 2: completed + favorite state for this lesson, only when
+  // the visitor is signed in. Guests see the buttons too, but the
+  // server actions return "You must be signed in." instead of
+  // writing anything.
+  const supabase = await createClient();
+  const { data: claims } = await supabase.auth.getClaims();
+  const isSignedIn = Boolean(claims);
+  const completedSlugs = isSignedIn ? await listCompletedLessons() : [];
+  const favorites = isSignedIn ? await listFavorites() : [];
+  const isCompleted = completedSlugs.includes(slug);
+  const isFavorited = favorites.some((f) => f.itemType === "lesson" && f.itemId === slug);
 
   return (
     <div className="mx-auto flex max-w-3xl flex-col gap-8 px-4 py-12 sm:px-6 lg:px-8">
@@ -156,6 +171,32 @@ export default async function LearnTopicPage({
             );
           })}
         </div>
+      </section>
+
+      <section className="flex flex-col gap-3">
+        <h2 className="text-lg font-semibold tracking-tight">Keep learning</h2>
+        <div className="flex flex-wrap items-center gap-2">
+          <MarkCompleteButton lessonSlug={topic.slug} initialCompleted={isCompleted} />
+          <LessonFavoriteButton lessonSlug={topic.slug} initialFavorited={isFavorited} />
+          <Link
+            href={`/tutor?mode=tutor&q=${encodeURIComponent(`Explain ${topic.title} to me`)}`}
+            className={cn(buttonVariants({ variant: "outline", size: "sm" }))}
+          >
+            Ask Copilot about this lesson
+          </Link>
+          <Link
+            href={`/learn/${topic.slug}/practice`}
+            className={cn(buttonVariants({ variant: "outline", size: "sm" }))}
+          >
+            Practice questions
+          </Link>
+        </div>
+        {!isSignedIn ? (
+          <p className="text-sm text-muted-foreground">
+            Sign in to save your progress and favorites — your completed lessons count toward
+            your Student Hub progress.
+          </p>
+        ) : null}
       </section>
     </div>
   );

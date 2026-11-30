@@ -3,7 +3,16 @@ import { notFound, redirect } from "next/navigation";
 import { createClient } from "@/lib/supabase/server";
 import { getSavedCalculation } from "@/lib/workspace/actions";
 import { listVerifiedBlocks } from "@/lib/workspace/blocks";
+import {
+  listCollections,
+  listLinkedCourses,
+} from "@/lib/workspace/personal";
+import { listCourses } from "@/lib/student/actions";
 import { PromoteToBlockForm } from "@/components/workspace/promote-to-block-form";
+import {
+  AddToCollectionForm,
+  LinkToCourseForm,
+} from "@/components/workspace/workspace-forms";
 import { getCalculatorBySlug } from "@/calculations/registry";
 import { Card, CardContent } from "@/components/ui/card";
 import { buttonVariants } from "@/components/ui/button";
@@ -50,6 +59,13 @@ export default async function SavedCalculationPage({ params }: SavedCalculationP
   const parentCandidates = blocks
     .filter((b) => b.id !== existingBlock?.id)
     .map((b) => ({ id: b.id, title: b.title, calculatorSlug: b.calculatorSlug }));
+
+  // Workspace (Stage 2): collections and course links for this calculation.
+  const [collections, courses, linkedCourses] = await Promise.all([
+    listCollections(),
+    listCourses(),
+    listLinkedCourses(calculation.id),
+  ]);
 
   return (
     <div className="mx-auto flex max-w-2xl flex-col gap-6 px-4 py-12 sm:px-6 lg:px-8">
@@ -103,6 +119,35 @@ export default async function SavedCalculationPage({ params }: SavedCalculationP
             calculatorName={definition?.name ?? calculation.calculatorSlug}
             existingBlockId={existingBlock?.id ?? null}
             parentCandidates={parentCandidates}
+          />
+        </CardContent>
+      </Card>
+
+      <Card>
+        <CardContent className="flex flex-col gap-4 p-6">
+          <p className="font-medium">Add to a collection</p>
+          <p className="text-sm text-muted-foreground">
+            Group this calculation with related work — for example one collection per project.
+          </p>
+          <AddToCollectionForm
+            itemType="saved_calculation"
+            itemId={calculation.id}
+            collections={collections.map((c) => ({ id: c.id, name: c.name }))}
+          />
+        </CardContent>
+      </Card>
+
+      <Card>
+        <CardContent className="flex flex-col gap-4 p-6">
+          <p className="font-medium">Link to a course</p>
+          <p className="text-sm text-muted-foreground">
+            Link this calculation to a course in the Student Hub so it shows up with your
+            coursework.
+          </p>
+          <LinkToCourseForm
+            savedCalculationId={calculation.id}
+            courses={courses.map((c) => ({ id: c.id, name: c.name }))}
+            linkedCourseIds={linkedCourses.map((c) => c.courseId)}
           />
         </CardContent>
       </Card>

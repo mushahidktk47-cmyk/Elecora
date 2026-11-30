@@ -40,7 +40,8 @@ export const platformModules: PlatformModule[] = [
     name: "AI Electrical Copilot",
     description:
       "An engineering assistant that explains problems, checks work against real Elecora calculators, and helps with design and troubleshooting.",
-    status: "planned",
+    status: "live",
+    href: "/tutor",
   },
   {
     slug: "circuit-lab",
@@ -54,7 +55,8 @@ export const platformModules: PlatformModule[] = [
     name: "Student Hub",
     description:
       "A complete academic workspace — courses, notes, formula books, GPA tools, study planning, flashcards and quizzes.",
-    status: "planned",
+    status: "live",
+    href: "/student",
   },
   {
     slug: "field-assistant",

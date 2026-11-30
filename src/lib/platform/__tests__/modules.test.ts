@@ -33,11 +33,13 @@ describe("platformModules", () => {
     }
   });
 
-  it("marks only the Toolbox and the Knowledge Base as live", () => {
+  it("marks the Toolbox, the Knowledge Base, the Student Hub and the AI Copilot as live", () => {
     const live = getLiveModules().map((platformModule) => platformModule.slug);
-    expect(live.sort()).toEqual(["knowledge-base", "toolbox"]);
+    expect(live.sort()).toEqual(["ai-copilot", "knowledge-base", "student-hub", "toolbox"]);
     expect(getModuleBySlug("toolbox")?.href).toBe("/calculators");
     expect(getModuleBySlug("knowledge-base")?.href).toBe("/learn");
+    expect(getModuleBySlug("student-hub")?.href).toBe("/student");
+    expect(getModuleBySlug("ai-copilot")?.href).toBe("/tutor");
   });
 
   it("returns undefined for an unknown slug", () => {

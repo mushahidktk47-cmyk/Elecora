@@ -25,11 +25,16 @@ const navLinks = [
 export function Navbar({ isSignedIn }: { isSignedIn: boolean }) {
   const [mobileOpen, setMobileOpen] = useState(false);
 
-  // Dashboard is a signed-in workspace view (it shows the user's own
-  // saved work), so it only appears in the nav for signed-in users.
-  // Guests reach it from the homepage only after signing in.
+  // Dashboard, Workspace and Student Hub are signed-in views (they
+  // show the user's own saved work), so they only appear in the nav
+  // for signed-in users. Guests reach them after signing in.
   const links = isSignedIn
-    ? [{ label: "Dashboard", href: "/dashboard" }, ...navLinks]
+    ? [
+        { label: "Dashboard", href: "/dashboard" },
+        { label: "Workspace", href: "/workspace" },
+        { label: "Student Hub", href: "/student" },
+        ...navLinks,
+      ]
     : navLinks;
 
   return (
