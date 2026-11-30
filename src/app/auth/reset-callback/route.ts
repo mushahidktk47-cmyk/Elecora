@@ -10,6 +10,14 @@ import { createClient } from "@/lib/supabase/server";
  * the redirectTo and the reset link landed on the homepage instead
  * of the reset page. This route has no query string, so it can be
  * allow-listed exactly, and it always lands on /reset-password.
+ *
+ * When the link cannot be exchanged (expired, already used, or
+ * opened in a different browser than the one it was requested
+ * from — the PKCE verifier lives in the requesting browser), send
+ * the user to /forgot-password with ?error=link_invalid, where the
+ * reason is explained and a fresh link can be requested. Never to
+ * /login: the login page shows no error, so a failed link used to
+ * look like a silent dead end.
  */
 export async function GET(request: Request) {
   const { searchParams, origin } = new URL(request.url);
@@ -23,5 +31,5 @@ export async function GET(request: Request) {
     }
   }
 
-  return NextResponse.redirect(`${origin}/login?error=auth_failed`);
+  return NextResponse.redirect(`${origin}/forgot-password?error=link_invalid`);
 }
