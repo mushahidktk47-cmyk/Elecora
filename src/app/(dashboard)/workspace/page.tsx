@@ -164,7 +164,7 @@ export default async function WorkspacePage({ searchParams }: WorkspacePageProps
 
   // Recent activity is a merged, time-ordered list of the user's
   // own recent work — saved calculations, blocks, notes, Copilot
-  // conversations, collections, favorites and practice attempts —
+  // conversations, collections, courses, favorites and practice attempts —
   // not a log table. Each source contributes its newest rows.
   const recentActivity = [
     ...calculations.slice(0, 5).map((c) => ({
@@ -195,6 +195,12 @@ export default async function WorkspacePage({ searchParams }: WorkspacePageProps
       kind: "Collection",
       title: c.name,
       href: "/workspace",
+      at: c.createdAt,
+    })),
+    ...courses.slice(0, 5).map((c) => ({
+      kind: "Course",
+      title: c.name,
+      href: "/student",
       at: c.createdAt,
     })),
     ...favorites.slice(0, 5).map((f) => ({
