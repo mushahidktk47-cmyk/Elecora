@@ -21,9 +21,14 @@ export interface AuthActionResult {
  *   itself never leaves the server).
  * - Login failures return one generic message, so the response
  *   cannot be used to tell a wrong password from an unknown email.
- * - Sign-up never reveals whether an email already has an
- *   account: an already-registered email gets the same "check
- *   your email" result as a new one.
+ * - Sign-up tells the user plainly when the email already has an
+ *   account ("An account with this email already exists. Try
+ *   signing in instead."). This is a deliberate product decision
+ *   by the owner (30 Nov 2026): clear feedback for real users
+ *   matters more here than hiding account existence. It does make
+ *   it possible for anyone to check whether an email has an
+ *   account, so it can be switched back to the silent behaviour
+ *   later if that ever becomes a problem.
  * - A network failure talking to Supabase ("fetch failed") is
  *   reported as a connection problem, not as a password problem.
  */
@@ -61,14 +66,18 @@ export async function signUpWithPassword(email: string, password: string): Promi
 
   const supabase = await createClient();
   try {
-    const { error } = await supabase.auth.signUp({ email: cleanEmail, password });
+    const { data, error } = await supabase.auth.signUp({ email: cleanEmail, password });
     if (error) {
-      // Never reveal that this email already has an account.
+      // Supabase reports an existing account as an error in some
+      // configurations ("User already registered").
       if (
         error.message.toLowerCase().includes("already registered") ||
         error.message.toLowerCase().includes("already exists")
       ) {
-        return { success: true };
+        return {
+          success: false,
+          error: "An account with this email already exists. Try signing in instead.",
+        };
       }
       if (isFetchError(error)) {
         return {
@@ -77,6 +86,19 @@ export async function signUpWithPassword(email: string, password: string): Promi
         };
       }
       return { success: false, error: "Could not create your account. Please try again." };
+    }
+    // With email confirmation on, Supabase returns no error for an
+    // existing account — it returns the user with an empty
+    // identities list instead. That is the signal in production.
+    if (
+      data?.user &&
+      Array.isArray(data.user.identities) &&
+      data.user.identities.length === 0
+    ) {
+      return {
+        success: false,
+        error: "An account with this email already exists. Try signing in instead.",
+      };
     }
   } catch (error) {
     if (isFetchError(error)) {
