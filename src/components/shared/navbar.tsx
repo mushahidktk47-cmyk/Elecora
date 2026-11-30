@@ -25,6 +25,13 @@ const navLinks = [
 export function Navbar({ isSignedIn }: { isSignedIn: boolean }) {
   const [mobileOpen, setMobileOpen] = useState(false);
 
+  // Dashboard is a signed-in workspace view (it shows the user's own
+  // saved work), so it only appears in the nav for signed-in users.
+  // Guests reach it from the homepage only after signing in.
+  const links = isSignedIn
+    ? [{ label: "Dashboard", href: "/dashboard" }, ...navLinks]
+    : navLinks;
+
   return (
     <header className="sticky top-0 z-40 border-b border-border bg-background/95 backdrop-blur supports-backdrop-filter:bg-background/80">
       <Container className="flex h-16 items-center justify-between">
@@ -34,7 +41,7 @@ export function Navbar({ isSignedIn }: { isSignedIn: boolean }) {
         </Link>
 
         <nav className="hidden items-center gap-6 md:flex" aria-label="Main">
-          {navLinks.map((link) => (
+          {links.map((link) => (
             <Link
               key={link.href}
               href={link.href}
@@ -68,7 +75,7 @@ export function Navbar({ isSignedIn }: { isSignedIn: boolean }) {
       {mobileOpen ? (
         <nav id="mobile-nav" aria-label="Mobile" className="border-t border-border md:hidden">
           <Container className="flex flex-col gap-1 py-3">
-            {navLinks.map((link) => (
+            {links.map((link) => (
               <Link
                 key={link.href}
                 href={link.href}

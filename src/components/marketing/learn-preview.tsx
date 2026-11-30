@@ -1,13 +1,19 @@
 import Link from "next/link";
 import { buttonVariants } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
-import { Card, CardHeader, CardTitle } from "@/components/ui/card";
+import { Card, CardHeader, CardTitle, CardDescription } from "@/components/ui/card";
 import { Container } from "@/components/marketing/container";
 import { SectionHeading } from "@/components/marketing/section-heading";
-import { learnPreview } from "@/lib/placeholder-data";
+import { getLearnTopicSummaries } from "@/content/learn/topics";
 import { cn } from "@/lib/utils";
 
+// The first three lessons from the real Learn content — links to
+// real /learn/[slug] pages, not placeholders.
+const PREVIEW_COUNT = 3;
+
 export function LearnPreview() {
+  const topics = getLearnTopicSummaries().slice(0, PREVIEW_COUNT);
+
   return (
     <section className="border-b border-border py-16">
       <Container className="flex flex-col gap-8">
@@ -25,25 +31,18 @@ export function LearnPreview() {
         </div>
 
         <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
-          {learnPreview.map((topic) => (
-            // Not links: the /learn/[slug] lesson pages do not exist yet.
-            // These were links before and every one of them 404'd. They
-            // become links again once the lessons are built.
-            <div key={topic.slug}>
-              <Card className="h-full">
+          {topics.map((topic) => (
+            <Link key={topic.slug} href={`/learn/${topic.slug}`} className="group block">
+              <Card className="h-full transition-colors group-hover:border-primary/50">
                 <CardHeader className="gap-2">
-                  <div className="flex flex-wrap gap-2">
-                    <Badge variant="outline" className="w-fit">
-                      {topic.kind}
-                    </Badge>
-                    <Badge variant="secondary" className="w-fit">
-                      Coming soon
-                    </Badge>
-                  </div>
+                  <Badge variant="outline" className="w-fit">
+                    {topic.category}
+                  </Badge>
                   <CardTitle className="text-base">{topic.title}</CardTitle>
+                  <CardDescription>{topic.description}</CardDescription>
                 </CardHeader>
               </Card>
-            </div>
+            </Link>
           ))}
         </div>
       </Container>
