@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { appendToolRound } from "@/app/api/copilot/route";
+import { appendToolRound, copilotProviderMessage } from "@/app/api/copilot/route";
 import type { GeminiContent } from "@/lib/ai/gemini";
 
 /**
@@ -58,5 +58,37 @@ describe("appendToolRound", () => {
         response: { error: "Resistance must be greater than 0." },
       },
     });
+  });
+});
+
+/**
+ * The user-facing message must name the real cause. On 30 Nov 2026
+ * every Copilot reply failed with Gemini HTTP 503 ("This model is
+ * currently experiencing high demand") and users only saw the
+ * generic "could not be reached" banner — the same class of
+ * misdirection as the earlier "key rejected" message for a 400.
+ */
+describe("copilotProviderMessage", () => {
+  it("names overload for a 503", () => {
+    expect(
+      copilotProviderMessage(
+        503,
+        "Gemini request failed with HTTP 503: This model is currently experiencing high demand."
+      )
+    ).toBe("Gemini is experiencing high demand right now. Please try again in a little while.");
+  });
+
+  it("still names the key only when the detail mentions the API key", () => {
+    expect(copilotProviderMessage(400, "API key not valid. Please pass a valid API key.")).toContain(
+      "Gemini rejected the API key"
+    );
+    expect(copilotProviderMessage(400, "Role 'function' is not supported.")).toBe(
+      "The AI service could not be reached. Please try again."
+    );
+  });
+
+  it("names quota for 429 and a missing model for 404", () => {
+    expect(copilotProviderMessage(429, "Resource exhausted.")).toContain("free limit was reached");
+    expect(copilotProviderMessage(404, "Model not found.")).toContain("could not find the model");
   });
 });

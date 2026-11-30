@@ -51,6 +51,33 @@ function storageUnavailableResponse(): Response {
 }
 
 /**
+ * The user-facing message for a Gemini provider failure, chosen
+ * from the provider's own status and detail — never a guess.
+ * The "key rejected" message is only for errors that actually
+ * mention the API key: a bare 400 can also be a malformed
+ * request (that is how a wrong message role used to surface),
+ * and blaming the key for it sends everyone down the wrong
+ * path — as happened on 30 Nov 2026. A 503 means the model is
+ * overloaded on Google's side, which is temporary; the generic
+ * message must not hide that either. Exported for tests.
+ */
+export function copilotProviderMessage(status: number, detail: string): string {
+  if (detail.toLowerCase().includes("api key")) {
+    return "Gemini rejected the API key. Please check the key saved in Vercel as GEMINI_API_KEY — it may be wrong, expired, or restricted to certain websites or IP addresses.";
+  }
+  if (status === 429) {
+    return "Gemini's free limit was reached for now. Please wait a little and try again.";
+  }
+  if (status === 404) {
+    return "Gemini could not find the model. Please try again.";
+  }
+  if (status === 503) {
+    return "Gemini is experiencing high demand right now. Please try again in a little while.";
+  }
+  return "The AI service could not be reached. Please try again.";
+}
+
+/**
  * Append one tool round to the Gemini contents: the model's own
  * function-call part, then the results. Gemini's generateContent
  * only accepts roles "user" and "model" — function responses travel
@@ -256,48 +283,20 @@ export async function POST(request: Request): Promise<Response> {
     } catch (error) {
       // Log the provider's own status server-side (Vercel logs) so
       // the real cause is visible there. The user only ever sees
-      // the friendly message below — never the key or raw details.
-      // The "key rejected" message is only for errors that actually
-      // mention the API key: a bare 400 can also be a malformed
-      // request (that is how a wrong message role used to surface),
-      // and blaming the key for it sends everyone down the wrong
-      // path — as happened on 30 Nov 2026.
+      // the friendly message from copilotProviderMessage — never
+      // the key or raw details.
       if (error instanceof GeminiProviderError) {
         console.error(
           `Copilot provider error: HTTP ${error.status} — ${error.message}`
         );
-        if (error.message.toLowerCase().includes("api key")) {
-          return Response.json(
-            {
-              ok: false,
-              error: "provider_error",
-              message:
-                "Gemini rejected the API key. Please check the key saved in Vercel as GEMINI_API_KEY — it may be wrong, expired, or restricted to certain websites or IP addresses.",
-            },
-            { status: 502 }
-          );
-        }
-        if (error.status === 429) {
-          return Response.json(
-            {
-              ok: false,
-              error: "provider_error",
-              message:
-                "Gemini's free limit was reached for now. Please wait a little and try again.",
-            },
-            { status: 502 }
-          );
-        }
-        if (error.status === 404) {
-          return Response.json(
-            {
-              ok: false,
-              error: "provider_error",
-              message: "Gemini could not find the model. Please try again.",
-            },
-            { status: 502 }
-          );
-        }
+        return Response.json(
+          {
+            ok: false,
+            error: "provider_error",
+            message: copilotProviderMessage(error.status, error.message),
+          },
+          { status: 502 }
+        );
       } else {
         console.error(
           "Copilot provider error:",
