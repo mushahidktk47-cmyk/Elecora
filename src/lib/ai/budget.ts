@@ -20,13 +20,23 @@
  *   advisory lock, so concurrent requests cannot exceed the caps.
  *   Daily totals are the P0-3 `ai_provider_usage` ACTUALS (source
  *   of truth, one row per real provider call) PLUS open (fresh,
- *   unreconciled) reservations.
+ *   unreconciled) reservations PLUS orphaned reconciled actuals
+ *   (migration 0011): a reconciled reservation whose usage row
+ *   never arrived still counts its actual_tokens (and one
+ *   request), because that is the only surviving record of the
+ *   call. When a matching usage row exists, only the usage row
+ *   counts — never both.
  * - After the call, the reservation is reconciled to the actual
  *   tokens the provider returned (0 when it returned none) via
  *   `reconcile_ai_budget_reservation`, in a finally block, so a
  *   failed or timed-out attempt still releases its hold.
- *   Reconciled reservations are audit data only — daily totals
- *   never count them twice.
+ *   Reconciled reservations count toward the daily totals ONLY
+ *   when their usage row never arrived (migration 0011 orphaned
+ *   actuals): if the provider call succeeded but the usage
+ *   logger failed, the reconciled row's actual_tokens is the
+ *   only surviving record, so the reserve RPC counts it (and
+ *   one request) unless a matching ai_provider_usage row exists
+ *   for the same call — the usage row wins, never both.
  * - A reservation that is never reconciled (request dies
  *   mid-flight, timeout, crash) is treated as expired by the
  *   reserve RPC itself once it is older than the TTL (15 min,

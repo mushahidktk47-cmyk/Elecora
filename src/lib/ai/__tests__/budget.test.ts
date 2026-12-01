@@ -10,10 +10,11 @@
  *    per cap, fail-closed on RPC error / missing function /
  *    missing service-role key, reconcile never throws.
  * 3. Stateful ledger fake — reserve/reconcile against a fake
- *    that implements the RPC's cap logic (actuals + open holds,
- *    TTL expiry), including a concurrency test: N concurrent
- *    reserves that together exceed the cap admit only the fitting
- *    ones. HONEST LIMIT: the fake models the RPC as atomic,
+ *    that implements the RPC's cap logic (actuals + open holds +
+ *    orphaned reconciled actuals per migration 0011, TTL expiry),
+ *    including a concurrency test: N concurrent reserves that
+ *    together exceed the cap admit only the fitting ones. HONEST
+ *    LIMIT: the fake models the RPC as atomic,
  *    exactly as the advisory lock makes the real RPC atomic — so
  *    this proves the controller and the cap arithmetic under
  *    concurrent load, NOT Postgres locking itself. True Postgres
@@ -22,9 +23,11 @@
  * 4. Turn loop + real Groq session — multi-round turns reserve
  *    and reconcile per call, denial means no provider call,
  *    failed/timeout attempts reconcile to 0, and a retried call
- *    reserves and reconciles its second attempt separately.
+ *    reserves and reconciles its second attempt separately; and
+ *    the orphaned-actuals end-to-end tests (a failed usage logger
+ *    still counts — the P0-4 gap fix).
  * 5. Route wiring (source-level, same pattern as the P0-3
- *    route-wiring test) and migration-0010 SQL guards.
+ *    route-wiring test) and migration-0010/0011 SQL guards.
  *
  * No network, no keys, no Supabase: every test runs offline.
  */
@@ -435,6 +438,16 @@ interface LedgerUsageRow {
   userId: string;
   environment: UsageEnvironment;
   totalTokens: number | null;
+  // Call identity — the same (turn_id, provider, round_no,
+  // attempt_no) the real ai_provider_usage rows carry. Rows
+  // WITHOUT identity (the older tests) can never match a
+  // reservation, so they count toward the totals exactly as
+  // before and never suppress an orphan; the real table has
+  // no identity-less rows.
+  turnId?: string;
+  provider?: string;
+  roundNo?: number;
+  attemptNo?: number;
 }
 
 interface LedgerReservation {
@@ -447,21 +460,39 @@ interface LedgerReservation {
   attemptNo: number;
   createdAtMs: number;
   status: "reserved" | "reconciled" | "expired";
+  // Set by reconcile — the actual tokens the provider returned
+  // for this call (0 when it returned none). This is what the
+  // migration-0011 orphan rule counts when no usage row exists.
+  actualTokens?: number | null;
 }
 
 /**
  * A fake Supabase client whose `rpc` implements the reserve /
- * reconcile cap logic from migration 0010 (actuals + open holds,
- * TTL expiry, checks in order). It models the RPC as atomic —
- * the check-then-insert runs in one synchronous block, exactly
- * as the advisory lock makes the real RPC atomic — so the
- * concurrency test below proves the controller and the cap
- * arithmetic under concurrent load, not Postgres locking itself.
+ * reconcile cap logic from migrations 0010 + 0011 (actuals +
+ * open holds + orphaned reconciled actuals, TTL expiry, checks
+ * in order). It models the RPC as atomic — the check-then-insert
+ * runs in one synchronous block, exactly as the advisory lock
+ * makes the real RPC atomic — so the concurrency test below
+ * proves the controller and the cap arithmetic under concurrent
+ * load, not Postgres locking itself.
+ *
+ * Orphan rule (migration 0011, the P0-4 gap fix): a reconciled
+ * reservation whose actual tokens have NO matching usage row —
+ * matched on the call identity (turnId, provider, roundNo,
+ * attemptNo) — counts its actual_tokens (and one request)
+ * toward the caps. When a matching usage row exists, only the
+ * usage row counts. The fake's `usageRows` array is returned
+ * (mutable) so a test's fake logger can record a usage row
+ * exactly when the real logger would have written one.
  */
 function ledgerRpcClient(options: {
   usageRows?: LedgerUsageRow[];
   nowFn?: () => number;
-}): { client: SupabaseClient; reservations: LedgerReservation[] } {
+}): {
+  client: SupabaseClient;
+  reservations: LedgerReservation[];
+  usageRows: LedgerUsageRow[];
+} {
   const usageRows = options.usageRows ?? [];
   const reservations: LedgerReservation[] = [];
   const now = () => options.nowFn?.() ?? Date.now();
@@ -494,23 +525,62 @@ function ledgerRpcClient(options: {
         const previewOpenTokens = open
           .filter((r) => r.environment === "preview")
           .reduce((total, r) => total + r.reservedTokens, 0);
+        // Orphaned reconciled actuals (migration 0011): a
+        // reconciled reservation with no usage row for the same
+        // call identity counts its actual_tokens (and one
+        // request). The match is on identity only — never on
+        // user or environment, exactly like the real RPC's
+        // NOT EXISTS. A usage row without identity fields can
+        // never match (the real table has none of those).
+        const hasUsageRow = (r: LedgerReservation) =>
+          usageRows.some(
+            (u) =>
+              u.turnId !== undefined &&
+              u.turnId === r.turnId &&
+              u.provider === r.provider &&
+              u.roundNo === r.roundNo &&
+              u.attemptNo === r.attemptNo
+          );
+        const orphaned = reservations.filter(
+          (r) => r.status === "reconciled" && !hasUsageRow(r)
+        );
+        const orphanTokens = orphaned.reduce(
+          (total, r) => total + (r.actualTokens ?? 0),
+          0
+        );
+        const orphanRequests = orphaned.length;
+        const userOrphanTokens = orphaned
+          .filter((r) => r.userId === params.p_user_id)
+          .reduce((total, r) => total + (r.actualTokens ?? 0), 0);
+        const previewOrphanTokens = orphaned
+          .filter((r) => r.environment === "preview")
+          .reduce((total, r) => total + (r.actualTokens ?? 0), 0);
         const estimate = params.p_reserved_tokens as number;
         const deny = (reason: string) => ({
           data: [{ allowed: false, reason, reservation_id: null }],
           error: null,
         });
-        if (globalTokens + openTokens + estimate > (params.p_global_token_cap as number)) {
+        if (
+          globalTokens + openTokens + orphanTokens + estimate >
+          (params.p_global_token_cap as number)
+        ) {
           return deny("global_tokens");
         }
-        if (globalRequests + openRequests + 1 > (params.p_global_request_cap as number)) {
+        if (
+          globalRequests + openRequests + orphanRequests + 1 >
+          (params.p_global_request_cap as number)
+        ) {
           return deny("global_requests");
         }
-        if (userTokens + userOpenTokens + estimate > (params.p_user_token_cap as number)) {
+        if (
+          userTokens + userOpenTokens + userOrphanTokens + estimate >
+          (params.p_user_token_cap as number)
+        ) {
           return deny("user_tokens");
         }
         if (
           params.p_environment === "preview" &&
-          previewTokens + previewOpenTokens + estimate >
+          previewTokens + previewOpenTokens + previewOrphanTokens + estimate >
             (params.p_preview_token_cap as number)
         ) {
           return deny("preview_tokens");
@@ -550,16 +620,20 @@ function ledgerRpcClient(options: {
             r.attemptNo === params.p_attempt_no
         );
         if (!match) return { data: false, error: null };
+        // Record the actuals on the row, like the real RPC —
+        // the migration-0011 orphan rule counts them when no
+        // usage row exists for this call.
+        match.actualTokens = params.p_actual_tokens as number;
         match.status = "reconciled";
         return { data: true, error: null };
       }
       throw new Error(`unexpected rpc ${fn}`);
     },
   } as unknown as SupabaseClient;
-  return { client, reservations };
+  return { client, reservations, usageRows };
 }
 
-describe("budget caps — stateful ledger (actuals + open holds)", () => {
+describe("budget caps — stateful ledger (actuals + open holds + orphaned actuals)", () => {
   it("denies at the global token cap", async () => {
     // 158,000 actual tokens spent globally; a 2,500 hold would
     // take the day to 160,500 > 160,000.
@@ -692,6 +766,144 @@ describe("budget caps — stateful ledger (actuals + open holds)", () => {
     expect(errorSpy).not.toHaveBeenCalledWith(
       expect.stringContaining("AI budget reserve failed")
     );
+  });
+
+  it("orphaned reconciled actuals count toward the per-user cap (migration 0011)", async () => {
+    // No usage row for this call: the provider answered but the
+    // logger failed, so the reconciled row is the only record
+    // of those tokens. The orphaned 1,048 must count:
+    // 1,048 + 2,500 = 3,548 > 3,000. Without the orphan rule
+    // this reserve would be allowed and the tokens lost.
+    const { client, reservations } = ledgerRpcClient({});
+    const controller = createBudgetController(client, {
+      ...DEFAULT_BUDGET_CONFIG,
+      perUserTokenCapPerDay: 3_000,
+    });
+    await controller.reserve(reserveInput({ turnId: "t-1" }));
+    await controller.reconcile({
+      turnId: "t-1",
+      provider: "groq",
+      roundNo: 1,
+      attemptNo: 1,
+      actualTokens: 1_048,
+    });
+    expect(reservations).toHaveLength(1);
+    expect(reservations[0]).toMatchObject({ status: "reconciled", actualTokens: 1_048 });
+    await expect(controller.reserve(reserveInput({ turnId: "t-2" }))).rejects.toMatchObject({
+      reason: "user_tokens",
+    });
+  });
+
+  it("a reconciled reservation WITH a matching usage row is NOT counted again", async () => {
+    // The usage row exists (the logger succeeded), so the
+    // reconciled row must not be counted a second time.
+    const { client } = ledgerRpcClient({
+      usageRows: [
+        {
+          userId: "user-1",
+          environment: "preview",
+          totalTokens: 1_048,
+          turnId: "t-1",
+          provider: "groq",
+          roundNo: 1,
+          attemptNo: 1,
+        },
+      ],
+    });
+    const controller = createBudgetController(client, {
+      ...DEFAULT_BUDGET_CONFIG,
+      perUserTokenCapPerDay: 4_000,
+    });
+    await controller.reserve(reserveInput({ turnId: "t-1" }));
+    await controller.reconcile({
+      turnId: "t-1",
+      provider: "groq",
+      roundNo: 1,
+      attemptNo: 1,
+      actualTokens: 1_048,
+    });
+    // Usage row only: 1,048 + 2,500 = 3,548 ≤ 4,000 → allowed.
+    // Double-counted it would be 1,048 + 1,048 + 2,500 = 4,596.
+    await expect(controller.reserve(reserveInput({ turnId: "t-2" }))).resolves.toBeDefined();
+  });
+
+  it("a reconciled 0 with a NULL-total usage row counts 0 tokens and one request", async () => {
+    // The provider answered with no usable usage (usage row
+    // exists, total NULL) and the attempt reconciled to 0. The
+    // match still excludes the reconciled row: 0 tokens, and
+    // the request is counted once — via the usage row, not twice.
+    const { client } = ledgerRpcClient({
+      usageRows: [
+        {
+          userId: "user-1",
+          environment: "preview",
+          totalTokens: null,
+          turnId: "t-1",
+          provider: "groq",
+          roundNo: 1,
+          attemptNo: 1,
+        },
+      ],
+    });
+    const controller = createBudgetController(client, {
+      ...DEFAULT_BUDGET_CONFIG,
+      globalRequestCapPerDay: 2,
+    });
+    await controller.reserve(reserveInput({ turnId: "t-1" }));
+    await controller.reconcile({
+      turnId: "t-1",
+      provider: "groq",
+      roundNo: 1,
+      attemptNo: 1,
+      actualTokens: 0,
+    });
+    // Tokens: 0 + 0 + 0 + 2,500 — fine. Requests: 1 (usage row)
+    // + 0 open + 0 orphan + 1 = 2 ≤ 2 → allowed. If the
+    // reconciled row were wrongly counted as a second request,
+    // it would be 3 > 2 and denied.
+    await expect(controller.reserve(reserveInput({ turnId: "t-2" }))).resolves.toBeDefined();
+  });
+
+  it("orphaned reconciled reservations count as requests toward the global request cap", async () => {
+    const { client } = ledgerRpcClient({});
+    const controller = createBudgetController(client, {
+      ...DEFAULT_BUDGET_CONFIG,
+      globalRequestCapPerDay: 1,
+    });
+    await controller.reserve(reserveInput({ turnId: "t-1" }));
+    await controller.reconcile({
+      turnId: "t-1",
+      provider: "groq",
+      roundNo: 1,
+      attemptNo: 1,
+      actualTokens: 150,
+    });
+    // No usage row: the orphaned call is 1 request.
+    // 0 + 0 + 1 + 1 = 2 > 1 → denied. Tokens are fine
+    // (150 + 2,500).
+    await expect(controller.reserve(reserveInput({ turnId: "t-2" }))).rejects.toMatchObject({
+      reason: "global_requests",
+    });
+  });
+
+  it("orphaned reconciled actuals count toward the Preview sub-budget", async () => {
+    const { client } = ledgerRpcClient({});
+    const controller = createBudgetController(client, {
+      ...DEFAULT_BUDGET_CONFIG,
+      previewTokenCapPerDay: 3_000,
+    });
+    await controller.reserve(reserveInput({ turnId: "t-1", environment: "preview" }));
+    await controller.reconcile({
+      turnId: "t-1",
+      provider: "groq",
+      roundNo: 1,
+      attemptNo: 1,
+      actualTokens: 1_048,
+    });
+    // 1,048 orphaned in Preview + 2,500 = 3,548 > 3,000.
+    await expect(
+      controller.reserve(reserveInput({ turnId: "t-2", environment: "preview" }))
+    ).rejects.toMatchObject({ reason: "preview_tokens" });
   });
 });
 
@@ -943,9 +1155,10 @@ describe("retry reserves and reconciles separately (real Groq session, mocked fe
     // finally AFTER complete() returns — so attempt 2 lands first.
     // The turn loop reconciles attempt 1 with the reply's usage
     // (the successful attempt's 150), and the session reconciles
-    // attempt 2 with its own usage (150) — reconciled actuals are
-    // audit data only; the day's totals come from the usage rows
-    // (0 + 150), so nothing is double-counted.
+    // attempt 2 with its own usage (150). Both usage rows exist
+    // here, so the orphan rule (migration 0011) excludes both
+    // reconciled rows and the day's totals come from the usage
+    // rows (0 + 150) — nothing is double-counted.
     expect(reconciles).toEqual([
       { turnId: "turn-1", provider: "groq", roundNo: 1, attemptNo: 2, actualTokens: 150 },
       { turnId: "turn-1", provider: "groq", roundNo: 1, attemptNo: 1, actualTokens: 150 },
@@ -988,6 +1201,153 @@ describe("retry reserves and reconciles separately (real Groq session, mocked fe
     ).rejects.toBeInstanceOf(BudgetDeniedError);
     expect(fetchMock).toHaveBeenCalledTimes(1);
     expect(reserves.map((r) => r.attemptNo)).toEqual([1, 2]);
+  });
+});
+
+// ------------------------------------------- orphaned actuals end to end
+// The P0-4 gap, through the real turn loop and the real Groq
+// session: the provider answers, the usage logger fails
+// ({ok:false}, swallowed by design), the reservation is still
+// reconciled — and the NEXT reserve must count those tokens
+// (migration 0011), or the call vanishes from the budget.
+
+describe("orphaned actuals end to end (logger failure still counts)", () => {
+  it("logger failure: a successful call's tokens still count — the next reserve is denied", async () => {
+    process.env.GROQ_API_KEY = "test-key";
+    const fetchMock = vi.fn(async () =>
+      jsonResponse(
+        groqBody({
+          content: "Ohm's Law: V = I × R.",
+          usage: { prompt_tokens: 822, completion_tokens: 226, total_tokens: 1_048 },
+        })
+      )
+    );
+    vi.stubGlobal("fetch", fetchMock);
+    const { client, reservations, usageRows } = ledgerRpcClient({});
+    const controller = createBudgetController(client, {
+      ...DEFAULT_BUDGET_CONFIG,
+      perUserTokenCapPerDay: 3_000,
+    });
+    const session = createGroqSession("You are Elecora.", [], "Explain Ohm's Law.", {
+      // The P0-3 logger failed to write the usage row — the exact
+      // gap case. The turn must still succeed (never break the
+      // Copilot over bookkeeping).
+      logger: {
+        async log() {
+          return { ok: false };
+        },
+      },
+      userId: "user-1",
+      turnId: "turn-1",
+      environment: "preview",
+      budget: controller,
+    });
+    const result = await runProviderTurn(session, {
+      budget: { controller, userId: "user-1", turnId: "turn-1", environment: "preview" },
+    });
+    expect(result.text).toContain("Ohm's Law");
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(usageRows).toHaveLength(0);
+    expect(reservations).toHaveLength(1);
+    expect(reservations[0]).toMatchObject({ status: "reconciled", actualTokens: 1_048 });
+    // The orphaned 1,048 must count: 1,048 + 2,500 = 3,548 > 3,000.
+    await expect(controller.reserve(reserveInput({ turnId: "turn-2" }))).rejects.toMatchObject({
+      reason: "user_tokens",
+    });
+  });
+
+  it("logger failure: a successful call still counts as a request", async () => {
+    process.env.GROQ_API_KEY = "test-key";
+    const fetchMock = vi.fn(async () =>
+      jsonResponse(groqBody({ content: "Ohm's Law: V = I × R." }))
+    );
+    vi.stubGlobal("fetch", fetchMock);
+    const { client, reservations } = ledgerRpcClient({});
+    const controller = createBudgetController(client, {
+      ...DEFAULT_BUDGET_CONFIG,
+      globalRequestCapPerDay: 1,
+    });
+    const session = createGroqSession("You are Elecora.", [], "Explain Ohm's Law.", {
+      logger: {
+        async log() {
+          return { ok: false };
+        },
+      },
+      userId: "user-1",
+      turnId: "turn-1",
+      environment: "preview",
+      budget: controller,
+    });
+    const result = await runProviderTurn(session, {
+      budget: { controller, userId: "user-1", turnId: "turn-1", environment: "preview" },
+    });
+    expect(result.text).toContain("Ohm's Law");
+    expect(reservations).toHaveLength(1);
+    expect(reservations[0]).toMatchObject({ status: "reconciled" });
+    // Requests: 0 usage rows + 0 open + 1 orphan + 1 = 2 > 1.
+    await expect(controller.reserve(reserveInput({ turnId: "turn-2" }))).rejects.toMatchObject({
+      reason: "global_requests",
+    });
+  });
+
+  it("logger success: the usage row counts and the reconciled row is NOT counted again", async () => {
+    process.env.GROQ_API_KEY = "test-key";
+    const fetchMock = vi.fn(async () =>
+      jsonResponse(
+        groqBody({
+          content: "Ohm's Law: V = I × R.",
+          usage: { prompt_tokens: 822, completion_tokens: 226, total_tokens: 1_048 },
+        })
+      )
+    );
+    vi.stubGlobal("fetch", fetchMock);
+    const { client, reservations, usageRows } = ledgerRpcClient({});
+    const controller = createBudgetController(client, {
+      ...DEFAULT_BUDGET_CONFIG,
+      perUserTokenCapPerDay: 4_000,
+    });
+    const session = createGroqSession("You are Elecora.", [], "Explain Ohm's Law.", {
+      // The logger succeeds: record the usage row in the ledger,
+      // exactly as the real logger's insert would.
+      logger: {
+        async log(entry: unknown) {
+          const e = entry as {
+            userId: string;
+            turnId: string;
+            provider: string;
+            environment: UsageEnvironment;
+            totalTokens: number | null;
+            roundNo: number;
+            attemptNo: number;
+          };
+          usageRows.push({
+            userId: e.userId,
+            environment: e.environment,
+            totalTokens: e.totalTokens,
+            turnId: e.turnId,
+            provider: e.provider,
+            roundNo: e.roundNo,
+            attemptNo: e.attemptNo,
+          });
+          return { ok: true };
+        },
+      },
+      userId: "user-1",
+      turnId: "turn-1",
+      environment: "preview",
+      budget: controller,
+    });
+    const result = await runProviderTurn(session, {
+      budget: { controller, userId: "user-1", turnId: "turn-1", environment: "preview" },
+    });
+    expect(result.text).toContain("Ohm's Law");
+    expect(usageRows).toHaveLength(1);
+    expect(usageRows[0]).toMatchObject({ totalTokens: 1_048 });
+    expect(reservations).toHaveLength(1);
+    expect(reservations[0]).toMatchObject({ status: "reconciled", actualTokens: 1_048 });
+    // Usage row only: 1,048 + 2,500 = 3,548 ≤ 4,000 → allowed.
+    // Double-counted it would be 1,048 + 1,048 + 2,500 = 4,596.
+    await expect(controller.reserve(reserveInput({ turnId: "turn-2" }))).resolves.toBeDefined();
   });
 });
 
@@ -1127,5 +1487,70 @@ describe("migration 0010_ai_budget_control (server-only access)", () => {
   it("documents the grant-verification query in its header", () => {
     expect(sql).toContain("information_schema.role_table_grants");
     expect(sql).toContain("information_schema.routine_privileges");
+  });
+});
+
+// ------------------------------------------------------- migration 0011
+
+describe("migration 0011_ai_budget_orphan_actuals (orphan rule, reserve RPC only)", () => {
+  const sql = readFileSync(
+    join(process.cwd(), "supabase/migrations/0011_ai_budget_orphan_actuals.sql"),
+    "utf8"
+  );
+
+  it("states it is NOT applied by the build", () => {
+    expect(sql).toContain("NOT APPLIED BY THE BUILD");
+  });
+
+  it("replaces ONLY the reserve RPC — no table, no reconcile function, no grants or revokes", () => {
+    expect(sql).toContain("create or replace function public.reserve_ai_budget(");
+    expect(sql).not.toContain(
+      "create or replace function public.reconcile_ai_budget_reservation("
+    );
+    expect(sql).not.toMatch(/^\s*create\s+table/im);
+    expect(sql).not.toMatch(/^\s*(grant|revoke)\s/im);
+  });
+
+  it("keeps the same signature, advisory lock and TTL self-clean as migration 0010", () => {
+    expect(sql).toContain("p_user_id uuid,");
+    expect(sql).toContain("p_reservation_ttl_minutes integer");
+    expect(sql).toContain("returns table (allowed boolean, reason text, reservation_id uuid)");
+    expect(sql).toContain("pg_advisory_xact_lock(20261201)");
+    expect(sql).toContain("make_interval(mins => p_reservation_ttl_minutes)");
+  });
+
+  it("counts orphaned reconciled actuals: reconciled rows with NO matching usage row", () => {
+    expect(sql).toContain("r.status = 'reconciled'");
+    expect(sql).toContain("not exists (");
+    expect(sql).toContain("from public.ai_provider_usage u");
+    for (const clause of [
+      "u.turn_id = r.turn_id",
+      "u.provider = r.provider",
+      "u.round_no = r.round_no",
+      "u.attempt_no = r.attempt_no",
+    ]) {
+      expect(sql, `missing match clause: ${clause}`).toContain(clause);
+    }
+    for (const name of [
+      "v_orphan_tokens",
+      "v_orphan_requests",
+      "v_user_orphan_tokens",
+      "v_preview_orphan_tokens",
+    ]) {
+      expect(sql, `missing orphan total: ${name}`).toContain(name);
+    }
+  });
+
+  it("adds the orphan terms to all four cap checks", () => {
+    expect(sql).toContain("v_orphan_tokens + p_reserved_tokens");
+    expect(sql).toContain("v_orphan_requests + 1");
+    expect(sql).toContain("v_user_orphan_tokens + p_reserved_tokens");
+    expect(sql).toContain("v_preview_orphan_tokens + p_reserved_tokens");
+  });
+
+  it("documents the gap and the orphan rule in its header", () => {
+    expect(sql).toContain("THE GAP");
+    expect(sql).toContain("THE FIX");
+    expect(sql).toContain("orphan");
   });
 });
