@@ -9,6 +9,11 @@
  */
 
 import { copilotToolDeclarations } from "./tools";
+import type {
+  ProviderReply,
+  ProviderSession,
+  ToolOutcome,
+} from "./providers/types";
 
 /**
  * Model used for every Copilot call. Google shut down
@@ -112,6 +117,8 @@ interface GeminiApiResponse {
 export async function generateContent(options: {
   systemPrompt: string;
   contents: GeminiContent[];
+  /** Aborts the fetch (per-call timeout / total deadline). */
+  signal?: AbortSignal;
 }): Promise<GeminiReply> {
   // Trimmed: a key pasted into Vercel with a trailing space or
   // newline is otherwise sent verbatim and Gemini rejects it.
@@ -131,6 +138,7 @@ export async function generateContent(options: {
       contents: options.contents,
       tools: [{ functionDeclarations: copilotToolDeclarations }],
     }),
+    ...(options.signal ? { signal: options.signal } : {}),
   });
 
   if (!response.ok) {
@@ -169,4 +177,100 @@ export async function generateContent(options: {
   // Return the parts verbatim: rebuilding them from name/args
   // drops the part-level thoughtSignature Gemini 3 requires.
   return { text, functionCalls, modelParts: parts as Record<string, unknown>[] };
+}
+
+/**
+ * Append one tool round to the Gemini contents: the model's own
+ * reply parts, verbatim, then the results. Gemini's generateContent
+ * only accepts roles "user" and "model" — function responses travel
+ * as a "user"-role message. The older "function" role is rejected
+ * with HTTP 400 ("Role 'function' is not supported") by current
+ * models, which used to fail every tool-using Copilot reply.
+ *
+ * The model parts go back EXACTLY as Gemini returned them (see
+ * `modelParts` on GeminiReply). Gemini 3 attaches an opaque
+ * `thoughtSignature` to parts — a sibling of `functionCall`, not a
+ * key inside it — and rejects the next request with HTTP 400
+ * ("Function call is missing a thought_signature") if a replayed
+ * part drops it. Rebuilding the parts from name/args loses it; the
+ * first attempt at this (commit f32d6950) read it from inside
+ * `functionCall`, where it never is, so the 400 kept happening.
+ * Exported for tests (and re-exported from the route, which used
+ * to own this helper).
+ */
+export function appendToolRound(
+  contents: GeminiContent[],
+  modelParts: Record<string, unknown>[],
+  outcomes: { name: string; ok: boolean; result: unknown; error?: string }[]
+): void {
+  contents.push({
+    role: "model",
+    parts: modelParts,
+  });
+  contents.push({
+    role: "user",
+    parts: outcomes.map((outcome) => ({
+      functionResponse: {
+        name: outcome.name,
+        response: outcome.ok
+          ? { result: outcome.result }
+          : { error: outcome.error ?? "The tool failed." },
+      },
+    })),
+  });
+}
+
+export type ProviderHistoryMessage = {
+  role: "user" | "assistant";
+  content: string;
+};
+
+/**
+ * A Gemini session for the shared turn loop (`src/lib/ai/turn.ts`).
+ * Same behaviour as the old route code: history is plain text
+ * only (prior tool calls are not reconstructed), and the model's
+ * reply parts are stashed so `appendToolResults` can replay them
+ * verbatim. Gemini issues no tool-call ids, so the normalized
+ * calls get synthetic ids (`<name>-<index>`); they are never sent
+ * back to Gemini — `appendToolRound` keys results by tool name.
+ * `finishReason` is null: generateContent does not surface one.
+ */
+export function createGeminiSession(
+  systemPrompt: string,
+  history: ProviderHistoryMessage[],
+  userMessage: string
+): ProviderSession {
+  const contents: GeminiContent[] = [
+    ...history.map((row) => ({
+      role: (row.role === "assistant" ? "model" : "user") as "user" | "model",
+      parts: [{ text: row.content }],
+    })),
+    { role: "user" as const, parts: [{ text: userMessage }] },
+  ];
+  let lastModelParts: Record<string, unknown>[] | null = null;
+
+  return {
+    provider: "gemini",
+    model: GEMINI_MODEL,
+    async complete(signal?: AbortSignal): Promise<ProviderReply> {
+      const reply = await generateContent({ systemPrompt, contents, signal });
+      lastModelParts = reply.modelParts;
+      return {
+        text: reply.text,
+        toolCalls: reply.functionCalls.map((call, index) => ({
+          id: `${call.name}-${index}`,
+          name: call.name,
+          args: call.args,
+        })),
+        finishReason: null,
+      };
+    },
+    appendToolResults(_reply: ProviderReply, outcomes: ToolOutcome[]): void {
+      if (!lastModelParts) {
+        throw new Error("appendToolResults called before any complete() call.");
+      }
+      appendToolRound(contents, lastModelParts, outcomes);
+      lastModelParts = null;
+    },
+  };
 }

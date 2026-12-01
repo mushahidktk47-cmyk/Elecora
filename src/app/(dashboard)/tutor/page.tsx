@@ -1,6 +1,6 @@
 import { redirect } from "next/navigation";
 import { createClient } from "@/lib/supabase/server";
-import { isCopilotConnected } from "@/lib/ai/gemini";
+import { isCopilotConnected } from "@/lib/ai/providers";
 import { isCopilotModeId } from "@/lib/ai/prompts/modes";
 import { listConversations } from "@/lib/copilot/conversations";
 import { TutorWorkspace } from "@/components/copilot/tutor-workspace";
@@ -13,8 +13,8 @@ import { TutorWorkspace } from "@/components/copilot/tutor-workspace";
  * (Next.js 16: searchParams is a Promise — await it) to prefill the
  * mode picker and question box, loads the student's saved
  * conversations, and hands everything to the client workspace.
- * When the Copilot is not connected (no Gemini key), the workspace
- * still renders with the not-connected state.
+ * When the Copilot is not connected (no key for the selected
+ * provider), the workspace still renders with the not-connected state.
  */
 export default async function TutorPage({
   searchParams,
