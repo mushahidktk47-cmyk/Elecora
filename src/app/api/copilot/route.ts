@@ -294,13 +294,14 @@ export async function POST(request: Request): Promise<Response> {
     //
     // Usage accounting (P0-3): one turn_id per Copilot request,
     // shared by every provider call in the turn (all rounds and
-    // retries). The logger inserts into `ai_provider_usage` with
-    // this request's Supabase client; until migration 0008 is
+    // retries). The logger writes with the SERVICE-ROLE client
+    // (never this request's user-JWT client), so no signed-in user
+    // can insert usage rows directly; until migration 0008 is
     // applied those inserts fail and the logger swallows the
     // failure, so the Copilot keeps working unlogged.
     const turnId = crypto.randomUUID();
     const usageLogging: UsageLoggingContext = {
-      logger: createSupabaseUsageLogger(supabase),
+      logger: createSupabaseUsageLogger(),
       userId,
       turnId,
       environment: resolveUsageEnvironment(),

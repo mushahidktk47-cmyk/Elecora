@@ -30,7 +30,7 @@ import {
   isUsageMissing,
   mapGroqUsage,
   statusForProviderFailure,
-  truncateError,
+  sanitizeErrorMessage,
   type UsageLoggingContext,
   type UsageStatus,
   type UsageTokenCounts,
@@ -295,7 +295,7 @@ export function createGroqSession(
           durationMs: Date.now() - attemptStartedAt,
           attemptNo: attempt + 1,
           usage: null,
-          error: truncateError(transportMessage),
+          error: sanitizeErrorMessage(transportMessage),
         });
         if (attempt < PROVIDER_MAX_RETRIES) {
           await sleep(RETRY_BACKOFF_SECONDS[attempt] * 1000, signal);
@@ -319,7 +319,7 @@ export function createGroqSession(
           durationMs: Date.now() - attemptStartedAt,
           attemptNo: attempt + 1,
           usage: null,
-          error: truncateError(
+          error: sanitizeErrorMessage(
             detail ?? `Groq request failed with HTTP ${response.status}`
           ),
         });

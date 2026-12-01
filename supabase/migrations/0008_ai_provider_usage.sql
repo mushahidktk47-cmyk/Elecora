@@ -1,4 +1,11 @@
 -- P0-3: AI usage accounting for the Copilot.
+-- CORRECTED 1 Dec 2026 (before first application — this file was
+-- never applied): the original version granted INSERT to
+-- `authenticated` with an RLS policy `auth.uid() = user_id`, which
+-- would have let ANY signed-in user insert fabricated usage rows
+-- directly through the Supabase API with their own JWT. That is
+-- fixed here: writes are server-side ONLY, through the service-role
+-- key, and no ordinary user has any access to this table at all.
 --
 -- One row per ACTUAL provider API call (Groq or Gemini), including
 -- retries — normal assistant calls, tool-call rounds, final
@@ -16,25 +23,36 @@
 -- provider response carried no usable usage object is still
 -- recorded, with NULL token counts and `usage_missing = true`.
 --
--- Security: server-side writes ONLY, from the Copilot API route
--- (the route's request-scoped Supabase client, the signed-in
--- user's own JWT). RLS allows INSERT for `authenticated` with the
--- check `auth.uid() = user_id` — and NOTHING else: there is no
--- SELECT / UPDATE / DELETE policy for `authenticated`, so usage
--- rows are readable only by the project owner via the Supabase
--- dashboard / service role. The app never reads this table. Grant
--- is INSERT only, in this same file — the grants are not optional:
--- without them Supabase returns 403 (Postgres 42501) on every
--- authenticated write. Until this migration is applied, the
--- usage logger's inserts fail and the logger swallows the failure,
--- so the Copilot keeps working unlogged.
+-- SECURITY (server-side writes only):
+-- * RLS is enabled, and there is deliberately NO policy for
+--   `authenticated` or `anon` — no SELECT, INSERT, UPDATE or
+--   DELETE policy for either role. A direct PostgREST insert
+--   attempt with a user JWT is denied.
+-- * `service_role` BYPASSES RLS in Supabase, so access is
+--   governed by the GRANT below, not by a policy: only the
+--   server-side usage logger (which builds its client with
+--   SUPABASE_SERVICE_ROLE_KEY) can insert rows.
+-- * INSERT is explicitly revoked from `anon` and `authenticated`
+--   (defensive — a new table has no grants by default, but the
+--   revoke documents the intent).
+-- * Rows are readable only by the project owner via the Supabase
+--   dashboard / service role. The app never reads this table.
+--
+-- UNIQUENESS: `ai_provider_usage_call_uniq` on
+-- (turn_id, provider, round_no, attempt_no) — one of those tuples
+-- is exactly one HTTP call (a retried attempt has a different
+-- attempt_no, a different round has a different round_no), so the
+-- same call can never be recorded twice. The logger treats a
+-- unique-violation insert as a handled failure, never a retry.
 --
 -- This file is NOT applied by the build. Apply it in the Supabase
 -- SQL Editor (Production project AND the staging project once it
--- exists), then verify the grants with:
+-- exists), then verify with:
 --   select grantee, privilege_type from information_schema.role_table_grants
 --   where table_name = 'ai_provider_usage';
--- and test a real authenticated copilot message through the app,
+-- (expect INSERT for service_role only) and confirm a direct
+-- PostgREST insert as an ordinary authenticated user is denied,
+-- then test a real authenticated copilot message through the app,
 -- confirming one row per provider call appears in the table.
 
 -- ---------------------------------------------------------- ai_provider_usage
@@ -55,21 +73,25 @@ create table public.ai_provider_usage (
   attempt_no integer not null default 1 check (attempt_no >= 1),
   usage_missing boolean not null default false,
   error text,
-  created_at timestamptz not null default now()
+  created_at timestamptz not null default now(),
+  constraint ai_provider_usage_call_uniq unique (turn_id, provider, round_no, attempt_no)
 );
 
 alter table public.ai_provider_usage enable row level security;
 
-create policy "Users can insert their own AI provider usage"
-  on public.ai_provider_usage for insert with check (auth.uid() = user_id);
-
--- Deliberately no SELECT / UPDATE / DELETE policy for
--- `authenticated`: usage rows are accounting data, readable only
--- by the project owner (dashboard / service role).
+-- Deliberately NO policy for `authenticated` or `anon` on this
+-- table: usage rows are accounting data written only by the
+-- server-side logger with the service-role key (which bypasses
+-- RLS), and readable only by the project owner (dashboard /
+-- service role).
 
 create index ai_provider_usage_user_created_idx
   on public.ai_provider_usage (user_id, created_at desc);
 create index ai_provider_usage_turn_idx
   on public.ai_provider_usage (turn_id);
 
-grant insert on public.ai_provider_usage to authenticated;
+-- Defensive revoke: no direct client access, ever.
+revoke insert on public.ai_provider_usage from anon, authenticated;
+
+-- The ONLY insert grant: the server-side logger's service-role client.
+grant insert on public.ai_provider_usage to service_role;

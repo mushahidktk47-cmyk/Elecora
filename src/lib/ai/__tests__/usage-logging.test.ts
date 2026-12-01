@@ -1,9 +1,10 @@
 /**
- * Tests for AI usage accounting (P0-3, 1 Dec 2026).
+ * Tests for AI usage accounting (P0-3, 1 Dec 2026; security fix
+ * 1 Dec 2026).
  *
- * Two levels:
+ * Three levels:
  * 1. Pure helpers — Groq/Gemini usage mapping, failure status,
- *    environment resolution, error truncation.
+ *    environment resolution, error sanitization.
  * 2. Real call counts — the actual provider sessions, driven
  *    through the real turn loop with a capturing fake logger and
  *    a mocked fetch, asserting the recorded rows EQUAL the HTTP
@@ -11,29 +12,44 @@
  *    a retried call = one row per attempt, a failed call = error
  *    rows). No fixed numbers are assumed: the fetch mock counts
  *    the attempts, and the test compares the two counts.
+ * 3. Server-only writes (security fix) — the migration grants
+ *    INSERT only to `service_role`, the logger builds its client
+ *    with the service-role key (never the anon key, never the
+ *    request-scoped user client), the route wires the logger with
+ *    no argument, and duplicate inserts are handled.
  *
  * No network, no keys, no Supabase: every test runs offline.
  */
 import { describe, expect, it, afterEach, vi } from "vitest";
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
 import {
   createSupabaseUsageLogger,
   isUsageMissing,
   mapGeminiUsageMetadata,
   mapGroqUsage,
   resolveUsageEnvironment,
+  sanitizeErrorMessage,
   statusForProviderFailure,
-  truncateError,
   type UsageLogEntry,
   type UsageLogger,
 } from "@/lib/ai/usage-logging";
+import { createServiceRoleClient } from "@/lib/supabase/service-role";
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { createGroqSession } from "@/lib/ai/providers/groq";
 import { createGeminiSession } from "@/lib/ai/gemini";
 import { runProviderTurn } from "@/lib/ai/turn";
 import { ProviderError } from "@/lib/ai/providers/types";
 
+/** Mock for the Supabase client factory used by the service-role module. */
+const createClientMock = vi.hoisted(() => vi.fn());
+vi.mock("@supabase/supabase-js", () => ({ createClient: createClientMock }));
+
 const ORIGINAL_GROQ_KEY = process.env.GROQ_API_KEY;
 const ORIGINAL_GEMINI_KEY = process.env.GEMINI_API_KEY;
+const ORIGINAL_SUPABASE_URL = process.env.NEXT_PUBLIC_SUPABASE_URL;
+const ORIGINAL_SERVICE_ROLE_KEY = process.env.SUPABASE_SERVICE_ROLE_KEY;
+const ORIGINAL_ANON_KEY = process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY;
 
 afterEach(() => {
   vi.unstubAllGlobals();
@@ -43,6 +59,12 @@ afterEach(() => {
   else process.env.GROQ_API_KEY = ORIGINAL_GROQ_KEY;
   if (ORIGINAL_GEMINI_KEY === undefined) delete process.env.GEMINI_API_KEY;
   else process.env.GEMINI_API_KEY = ORIGINAL_GEMINI_KEY;
+  if (ORIGINAL_SUPABASE_URL === undefined) delete process.env.NEXT_PUBLIC_SUPABASE_URL;
+  else process.env.NEXT_PUBLIC_SUPABASE_URL = ORIGINAL_SUPABASE_URL;
+  if (ORIGINAL_SERVICE_ROLE_KEY === undefined) delete process.env.SUPABASE_SERVICE_ROLE_KEY;
+  else process.env.SUPABASE_SERVICE_ROLE_KEY = ORIGINAL_SERVICE_ROLE_KEY;
+  if (ORIGINAL_ANON_KEY === undefined) delete process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY;
+  else process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY = ORIGINAL_ANON_KEY;
 });
 
 /** A logger that captures every entry instead of writing to Supabase. */
@@ -189,14 +211,58 @@ describe("resolveUsageEnvironment", () => {
   });
 });
 
-describe("truncateError", () => {
+describe("sanitizeErrorMessage", () => {
   it("returns null for empty input and caps long messages at 200 chars", () => {
-    expect(truncateError(undefined)).toBeNull();
-    expect(truncateError("   ")).toBeNull();
-    expect(truncateError("short")).toBe("short");
-    expect(truncateError("a".repeat(300))).toHaveLength(200);
-    expect(truncateError("a".repeat(300))?.endsWith("...")).toBe(true);
-    expect(truncateError("line one\nline two")).toBe("line one line two");
+    expect(sanitizeErrorMessage(undefined)).toBeNull();
+    expect(sanitizeErrorMessage("   ")).toBeNull();
+    expect(sanitizeErrorMessage("short")).toBe("short");
+    expect(sanitizeErrorMessage("a".repeat(300))).toHaveLength(200);
+    expect(sanitizeErrorMessage("a".repeat(300))?.endsWith("...")).toBe(true);
+    expect(sanitizeErrorMessage("line one\nline two")).toBe("line one line two");
+  });
+
+  it("redacts API keys, Bearer tokens, JWTs, and named credentials", () => {
+    expect(sanitizeErrorMessage("key rejected: sk-abc123DEF4567890xyz")).toBe(
+      "key rejected: [redacted-secret]"
+    );
+    expect(sanitizeErrorMessage("auth failed: Bearer abcdef123456.789")).toBe(
+      "auth failed: Bearer [redacted]"
+    );
+    expect(
+      sanitizeErrorMessage(
+        "token eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.SflKxwRJSMeKKF2QT4fwpMeJf36POk6yJV_adQssw5c"
+      )
+    ).toBe("token [redacted-token]");
+    expect(sanitizeErrorMessage("bad request: api_key=secret12345")).toBe(
+      "bad request: api_key [redacted]"
+    );
+    expect(sanitizeErrorMessage("login failed: password=hunter2")).toBe(
+      "login failed: password [redacted]"
+    );
+  });
+
+  it("does not alter ordinary provider error strings", () => {
+    expect(sanitizeErrorMessage("Rate limit exceeded.")).toBe("Rate limit exceeded.");
+    expect(sanitizeErrorMessage("Internal error.")).toBe("Internal error.");
+    expect(sanitizeErrorMessage("Quota exceeded for metric X.")).toBe(
+      "Quota exceeded for metric X."
+    );
+  });
+
+  it("redacts a secret in a prompt-like error string and caps the length", () => {
+    // A sanitizer cannot tell a prompt sentence from any other
+    // sentence — what it CAN guarantee is that no secret survives
+    // and the output is capped. Prompt text itself can never reach
+    // this function: the logger's input type has no prompt field
+    // (proven by the exact-key-set test below), so the structural
+    // guarantee, not the sanitizer, is what keeps prompts out.
+    const crafted =
+      "The user asked 'What is 12V / 3A?' and the call failed with key sk-proj-abcdefgh12345678";
+    const out = sanitizeErrorMessage(crafted);
+    expect(out).not.toContain("sk-proj-abcdefgh12345678");
+    expect(out).toContain("[redacted-secret]");
+    expect(out!.length).toBeLessThanOrEqual(200);
+    expect(out).not.toContain("\n");
   });
 });
 
@@ -306,6 +372,113 @@ describe("createSupabaseUsageLogger", () => {
     await expect(logger.log(entry)).resolves.toEqual({ ok: false });
     expect(errorSpy).toHaveBeenCalledWith(
       expect.stringContaining("AI usage logging failed")
+    );
+  });
+
+  it("handles a unique-violation (duplicate call) without throwing or retrying", async () => {
+    const errorSpy = vi.spyOn(console, "error").mockImplementation(() => {});
+    const client = fakeSupabase(async () => ({
+      error: {
+        code: "23505",
+        message:
+          'duplicate key value violates unique constraint "ai_provider_usage_call_uniq"',
+      },
+    }));
+    const logger = createSupabaseUsageLogger(client);
+    await expect(logger.log(entry)).resolves.toEqual({ ok: false });
+    expect(errorSpy).toHaveBeenCalledWith(
+      expect.stringContaining("duplicate usage record ignored")
+    );
+  });
+
+  it("sanitizes a secret out of the stored error before inserting", async () => {
+    const inserted: Record<string, unknown>[] = [];
+    const client = {
+      from: () => ({
+        insert: async (row: Record<string, unknown>) => {
+          inserted.push(row);
+          return { error: null };
+        },
+      }),
+    } as unknown as SupabaseClient;
+    const logger = createSupabaseUsageLogger(client);
+    await expect(
+      logger.log({
+        ...entry,
+        error: "provider said no: api_key=sk-abc123DEF4567890xyz",
+      })
+    ).resolves.toEqual({ ok: true });
+    expect(inserted[0].error as string).not.toContain("sk-abc123DEF4567890xyz");
+    expect(inserted[0].error as string).toContain("[redacted]");
+  });
+
+  it("builds the client with the service-role key (never the anon key) when no client is passed", async () => {
+    createClientMock.mockClear();
+    vi.stubEnv("NEXT_PUBLIC_SUPABASE_URL", "https://test.supabase.co");
+    vi.stubEnv("SUPABASE_SERVICE_ROLE_KEY", "test-service-role-key");
+    vi.stubEnv("NEXT_PUBLIC_SUPABASE_ANON_KEY", "test-anon-key");
+    const inserted: Record<string, unknown>[] = [];
+    createClientMock.mockReturnValue({
+      from: () => ({
+        insert: async (row: Record<string, unknown>) => {
+          inserted.push(row);
+          return { error: null };
+        },
+      }),
+    });
+    // No argument: production code always calls it this way, and
+    // the factory must reach the service-role client — not the
+    // request-scoped user client, not the anon key.
+    const logger = createSupabaseUsageLogger();
+    expect(createClientMock).toHaveBeenCalledTimes(1);
+    expect(createClientMock).toHaveBeenCalledWith(
+      "https://test.supabase.co",
+      "test-service-role-key",
+      { auth: { persistSession: false, autoRefreshToken: false } }
+    );
+    expect(createClientMock.mock.calls[0][1]).not.toBe("test-anon-key");
+    await expect(logger.log(entry)).resolves.toEqual({ ok: true });
+    expect(inserted).toHaveLength(1);
+    expect(inserted[0]).toMatchObject({ user_id: "user-1", turn_id: "turn-1" });
+  });
+
+  it("returns { ok: false } and logs when the service-role key is not configured", async () => {
+    createClientMock.mockClear();
+    const errorSpy = vi.spyOn(console, "error").mockImplementation(() => {});
+    vi.stubEnv("NEXT_PUBLIC_SUPABASE_URL", "https://test.supabase.co");
+    vi.stubEnv("SUPABASE_SERVICE_ROLE_KEY", "");
+    const logger = createSupabaseUsageLogger();
+    await expect(logger.log(entry)).resolves.toEqual({ ok: false });
+    expect(errorSpy).toHaveBeenCalledWith(
+      expect.stringContaining("SUPABASE_SERVICE_ROLE_KEY is not configured")
+    );
+    // No client factory call at all: without the key there is
+    // nothing to build.
+    expect(createClientMock).not.toHaveBeenCalled();
+  });
+});
+
+describe("createServiceRoleClient", () => {
+  it("returns null when the key or URL is missing", () => {
+    vi.stubEnv("NEXT_PUBLIC_SUPABASE_URL", "https://test.supabase.co");
+    vi.stubEnv("SUPABASE_SERVICE_ROLE_KEY", "");
+    expect(createServiceRoleClient()).toBeNull();
+    vi.stubEnv("NEXT_PUBLIC_SUPABASE_URL", "");
+    vi.stubEnv("SUPABASE_SERVICE_ROLE_KEY", "test-service-role-key");
+    expect(createServiceRoleClient()).toBeNull();
+  });
+
+  it("builds the client with the service-role key", () => {
+    createClientMock.mockClear();
+    vi.stubEnv("NEXT_PUBLIC_SUPABASE_URL", "https://test.supabase.co");
+    vi.stubEnv("SUPABASE_SERVICE_ROLE_KEY", "test-service-role-key");
+    const fake = { from: () => ({}) };
+    createClientMock.mockReturnValue(fake);
+    expect(createServiceRoleClient()).toBe(fake);
+    expect(createClientMock).toHaveBeenCalledWith(
+      "https://test.supabase.co",
+      "test-service-role-key",
+      { auth: { persistSession: false, autoRefreshToken: false } }
     );
   });
 });
@@ -574,5 +747,58 @@ describe("Gemini session logging", () => {
       usageMissing: true,
       error: expect.stringContaining("429"),
     });
+  });
+});
+
+describe("migration 0008 (server-only access)", () => {
+  const sql = readFileSync(
+    join(process.cwd(), "supabase/migrations/0008_ai_provider_usage.sql"),
+    "utf8"
+  );
+
+  it("grants INSERT only to service_role", () => {
+    expect(sql).toMatch(
+      /grant\s+insert\s+on\s+public\.ai_provider_usage\s+to\s+service_role/i
+    );
+  });
+
+  it("explicitly revokes INSERT from anon and authenticated", () => {
+    expect(sql).toMatch(
+      /revoke\s+insert\s+on\s+public\.ai_provider_usage\s+from\s+anon,\s*authenticated/i
+    );
+  });
+
+  it("contains no INSERT grant or policy for authenticated", () => {
+    expect(sql).not.toMatch(
+      /^\s*grant\s+insert\s+on\s+public\.ai_provider_usage\s+to\s+authenticated/im
+    );
+    expect(sql).not.toMatch(/^\s*create\s+policy/im);
+  });
+
+  it("adds the unique call constraint (one row per HTTP call)", () => {
+    expect(sql).toContain("ai_provider_usage_call_uniq");
+    expect(sql).toMatch(
+      /unique\s*\(\s*turn_id,\s*provider,\s*round_no,\s*attempt_no\s*\)/i
+    );
+  });
+
+  it("keeps RLS enabled", () => {
+    expect(sql).toMatch(/enable\s+row\s+level\s+security/i);
+  });
+});
+
+describe("Copilot route wiring (service-role logger)", () => {
+  it("builds the usage logger with no argument — never the request-scoped client", () => {
+    // No POST harness exists in this repo, so the wiring is pinned
+    // at its single call site. The factory test above proves what
+    // no-argument construction does (service-role client); this
+    // test proves the route actually calls it that way, so the
+    // request-scoped user-JWT client can never reach the logger.
+    const routeSource = readFileSync(
+      join(process.cwd(), "src/app/api/copilot/route.ts"),
+      "utf8"
+    );
+    expect(routeSource).toContain("createSupabaseUsageLogger()");
+    expect(routeSource).not.toContain("createSupabaseUsageLogger(supabase)");
   });
 });

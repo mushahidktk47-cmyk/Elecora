@@ -13,7 +13,7 @@ import {
   isUsageMissing,
   mapGeminiUsageMetadata,
   statusForProviderFailure,
-  truncateError,
+  sanitizeErrorMessage,
   type UsageLoggingContext,
   type UsageTokenCounts,
 } from "./usage-logging";
@@ -323,7 +323,7 @@ export function createGeminiSession(
             roundNo,
             attemptNo: 1,
             usageMissing: true,
-            error: truncateError(error instanceof Error ? error.message : "Gemini request failed."),
+            error: sanitizeErrorMessage(error instanceof Error ? error.message : "Gemini request failed."),
           });
         }
         throw error;

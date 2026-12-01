@@ -1,22 +1,47 @@
 /**
- * AI usage accounting (P0-3, 1 Dec 2026).
+ * AI usage accounting (P0-3, 1 Dec 2026; security fix 1 Dec 2026).
  *
  * Records ONE row per actual provider API call (Groq or Gemini),
  * including retries, in the `ai_provider_usage` table (migration
  * 0008). The row carries counts only — never prompt or response
  * text, never a key, never a request/response body.
  *
- * Writes happen server-side only, from the Copilot API route's
- * provider sessions. A logging failure (table missing, insert
- * rejected, network error) is swallowed here: the logger returns
- * `{ ok: false }` and logs a sanitized line, and must NEVER throw
- * into the Copilot turn or break the user's answer. Until
- * migration 0008 is applied the inserts fail (42P01) and the
- * Copilot keeps working unlogged — that is the designed behaviour,
- * not a bug.
+ * SECURITY MODEL (corrected 1 Dec 2026): writes are server-side
+ * ONLY, through the Supabase service-role key. The logger builds
+ * its client from `createServiceRoleClient()` (src/lib/supabase/
+ * service-role.ts) — never from the request-scoped user-JWT
+ * client. Migration 0008 grants INSERT only to `service_role`
+ * and explicitly revokes INSERT from `anon` and `authenticated`,
+ * with NO policy for either role: `service_role` bypasses RLS in
+ * Supabase, so the grant (not a policy) is what authorises the
+ * server-side writes, and an ordinary signed-in user cannot
+ * insert fabricated usage rows through the Supabase API at all.
+ * The unique constraint (turn_id, provider, round_no, attempt_no)
+ * makes a double-recorded call fail loudly instead of silently
+ * inflating the accounts.
+ *
+ * ERROR SANITIZATION: the `error` column can only ever hold a
+ * short provider error string. Provider error messages are API
+ * errors that by design do not echo user content, and — more
+ * importantly — the logger's input type has no prompt/response
+ * field at all (proven by the exact-key-set test), so prompt or
+ * response text structurally cannot reach the insert. On top of
+ * that structural guarantee, `sanitizeErrorMessage` is
+ * defence-in-depth: it redacts anything resembling a secret
+ * (API keys, Bearer tokens, JWTs), collapses to one line, and
+ * caps at 200 chars.
+ *
+ * A logging failure (table missing, insert rejected, duplicate
+ * row, network error, service-role key not configured) is
+ * swallowed here: the logger returns `{ ok: false }` and logs a
+ * sanitized line, and must NEVER throw into the Copilot turn or
+ * break the user's answer. Until migration 0008 is applied the
+ * inserts fail (42P01) and the Copilot keeps working unlogged —
+ * that is the designed behaviour, not a bug.
  */
 
 import type { SupabaseClient } from "@supabase/supabase-js";
+import { createServiceRoleClient } from "@/lib/supabase/service-role";
 import type { CopilotProviderId } from "./providers/types";
 
 /** Status of one provider call, as stored in the usage table. */
@@ -155,23 +180,82 @@ export function resolveUsageEnvironment(): UsageEnvironment {
   return process.env.NODE_ENV === "production" ? "production" : "development";
 }
 
-/** Shorten an error string for storage (max 200 chars, single line); null when empty. */
-export function truncateError(message: string | undefined | null, maxLength = 200): string | null {
+/**
+ * Patterns for anything resembling a secret. The sanitizer
+ * redacts the value and keeps a short label, so a leaked key in
+ * a provider error message can never be stored (or printed in a
+ * server log) in full.
+ */
+const SECRET_PATTERNS: [RegExp, string][] = [
+  // OpenAI-style keys: sk- followed by 8+ key characters.
+  [/sk-[A-Za-z0-9_-]{8,}/g, "[redacted-secret]"],
+  // Bearer tokens.
+  [/Bearer\s+[A-Za-z0-9._~+/-]+/gi, "Bearer [redacted]"],
+  // JWTs (three base64url segments).
+  [/eyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+/g, "[redacted-token]"],
+  // Named credentials: api_key=..., apikey: ..., secret=..., token=..., password=...
+  [
+    /(api[_-]?key|apikey|secret|token|password)\s*[:=]\s*['"]?[^\s'"]+/gi,
+    "$1 [redacted]",
+  ],
+];
+
+/**
+ * Sanitize an error string before it is stored (or logged).
+ * Redacts anything resembling a secret (see SECRET_PATTERNS),
+ * collapses to a single line, and caps at 200 chars; null when
+ * empty. Provider error messages by design do not echo user
+ * content, and the logger's input type has no prompt/response
+ * field — this is defence-in-depth on top of that structural
+ * guarantee, not the only protection.
+ */
+export function sanitizeErrorMessage(
+  message: string | undefined | null,
+  maxLength = 200
+): string | null {
   if (!message) return null;
-  const singleLine = message.replace(/\s+/g, " ").trim();
+  let cleaned = message;
+  for (const [pattern, replacement] of SECRET_PATTERNS) {
+    cleaned = cleaned.replace(pattern, replacement);
+  }
+  const singleLine = cleaned.replace(/\s+/g, " ").trim();
   if (singleLine === "") return null;
   return singleLine.length > maxLength ? `${singleLine.slice(0, maxLength - 3)}...` : singleLine;
 }
 
+/** Postgres unique-violation code: the same call recorded twice. */
+const UNIQUE_VIOLATION_CODE = "23505";
+
 /**
  * A UsageLogger that inserts one row per provider call into
- * `ai_provider_usage` with the route's request-scoped Supabase
- * client (the user's own JWT, so the RLS INSERT policy
- * `auth.uid() = user_id` holds). Never throws: any insert failure
- * is logged (sanitized — no prompts, no keys, no bodies) and
- * reported as `{ ok: false }`.
+ * `ai_provider_usage` with the SERVICE-ROLE client (see
+ * src/lib/supabase/service-role.ts) — never with a user JWT, so
+ * no signed-in user can write usage rows directly. Never throws:
+ * any insert failure is logged (sanitized — no prompts, no keys,
+ * no bodies) and reported as `{ ok: false }`. A unique-violation
+ * (the same turn/provider/round/attempt recorded twice) is
+ * reported separately and never retried.
+ *
+ * @param client Optional client override — TEST-ONLY injection
+ * path, so tests can pass a fake client without a service-role
+ * key. Production code always calls this with no argument.
  */
-export function createSupabaseUsageLogger(supabase: SupabaseClient): UsageLogger {
+export function createSupabaseUsageLogger(client?: SupabaseClient): UsageLogger {
+  const serviceRoleClient = client ?? createServiceRoleClient();
+  if (!serviceRoleClient) {
+    // No service-role key configured on the server: logging is
+    // impossible, so every call fails loudly on the server (never
+    // throws, never breaks the Copilot turn).
+    return {
+      async log(): Promise<{ ok: boolean }> {
+        console.error(
+          "AI usage logging failed: SUPABASE_SERVICE_ROLE_KEY is not configured on the server."
+        );
+        return { ok: false };
+      },
+    };
+  }
+  const supabase = serviceRoleClient;
   return {
     async log(entry: UsageLogEntry): Promise<{ ok: boolean }> {
       try {
@@ -190,19 +274,25 @@ export function createSupabaseUsageLogger(supabase: SupabaseClient): UsageLogger
           round_no: entry.roundNo,
           attempt_no: entry.attemptNo,
           usage_missing: entry.usageMissing,
-          error: entry.error,
+          error: sanitizeErrorMessage(entry.error),
         });
         if (error) {
-          console.error(
-            `AI usage logging failed: ${truncateError(error.message) ?? "insert error"}`
-          );
+          if (error.code === UNIQUE_VIOLATION_CODE) {
+            console.error(
+              "AI usage logging failed: duplicate usage record ignored (turn_id/provider/round_no/attempt_no already recorded)."
+            );
+          } else {
+            console.error(
+              `AI usage logging failed: ${sanitizeErrorMessage(error.message) ?? "insert error"}`
+            );
+          }
           return { ok: false };
         }
         return { ok: true };
       } catch (caught) {
         console.error(
           `AI usage logging failed: ${
-            truncateError(caught instanceof Error ? caught.message : "unknown error") ??
+            sanitizeErrorMessage(caught instanceof Error ? caught.message : "unknown error") ??
             "unknown error"
           }`
         );
