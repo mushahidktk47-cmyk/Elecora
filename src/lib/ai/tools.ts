@@ -281,6 +281,79 @@ export function executeToolCall(name: string, args: unknown): ToolCallResult {
 }
 
 /**
+ * The same three tools in OpenAI chat-completions format, for the
+ * Groq provider (src/lib/ai/providers/groq.ts). Descriptions and
+ * slugs are identical to `copilotToolDeclarations`; only the
+ * shape differs — `type: "function"` with a nested `function`
+ * object, and JSON Schema type names in lowercase ("string",
+ * "object") instead of Gemini's uppercase OpenAPI subset.
+ */
+export const copilotToolSchemas = [
+  {
+    type: "function",
+    function: {
+      name: "calculate",
+      description:
+        "Run a real Elecora calculator and return its verified result. Use this for EVERY numeric calculation — never compute a number yourself. `inputs` are the calculator's input fields as numbers; omit the quantity to solve for (for example, to find resistance give voltage and current only). `solveFor` may be included as a hint but is not required.",
+      parameters: {
+        type: "object",
+        properties: {
+          slug: {
+            type: "string",
+            description:
+              "Calculator slug, one of: ohms-law, power, voltage-divider, series-resistance, parallel-resistance, single-phase-power, three-phase-power, resistor-color-code, impedance, unit-converter.",
+          },
+          solveFor: {
+            type: "string",
+            description: "Optional hint naming the quantity to solve for.",
+          },
+          inputs: {
+            type: "object",
+            description: "The calculator's input values, as numbers (or arrays of numbers where the calculator takes a list).",
+          },
+        },
+        required: ["slug", "inputs"],
+      },
+    },
+  },
+  {
+    type: "function",
+    function: {
+      name: "open_calculator",
+      description:
+        "Get the link to an Elecora calculator page so the student can try the numbers themselves.",
+      parameters: {
+        type: "object",
+        properties: {
+          slug: {
+            type: "string",
+            description: "Calculator slug, one of the ten slugs listed for the calculate tool.",
+          },
+        },
+        required: ["slug"],
+      },
+    },
+  },
+  {
+    type: "function",
+    function: {
+      name: "find_lesson",
+      description:
+        "Search the Elecora Learn lessons by keyword and return matching lesson titles with their /learn links. Use this when the student asks to read or revise a topic.",
+      parameters: {
+        type: "object",
+        properties: {
+          query: {
+            type: "string",
+            description: "Keywords to search for, for example 'capacitor' or 'series parallel'.",
+          },
+        },
+        required: ["query"],
+      },
+    },
+  },
+];
+/**
  * Function-declaration schemas sent to Gemini with each request, so
  * the model knows the three tools it may call and their argument
  * shapes. Gemini uses the OpenAPI-style subset: type names are

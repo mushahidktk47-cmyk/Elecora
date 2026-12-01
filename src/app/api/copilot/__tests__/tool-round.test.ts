@@ -127,3 +127,48 @@ describe("copilotProviderMessage", () => {
     ).toBe("The AI service couldn't process this request. Please try again.");
   });
 });
+
+/**
+ * Groq provider messages (migration, 1 Dec 2026): the same helper,
+ * with the provider named and the right key env var cited.
+ */
+describe("copilotProviderMessage — groq", () => {
+  it("names Groq and GROQ_API_KEY for a rejected key", () => {
+    expect(
+      copilotProviderMessage(
+        401,
+        "Groq request failed with HTTP 401: the Groq API key was rejected. Check that GROQ_API_KEY is set correctly.",
+        "groq"
+      )
+    ).toContain("Groq rejected the API key");
+    expect(
+      copilotProviderMessage(
+        401,
+        "Groq request failed with HTTP 401: the Groq API key was rejected. Check that GROQ_API_KEY is set correctly.",
+        "groq"
+      )
+    ).toContain("GROQ_API_KEY");
+  });
+
+  it("names Groq for quota, missing model and overload", () => {
+    expect(copilotProviderMessage(429, "Rate limit reached.", "groq")).toBe(
+      "Groq's free limit was reached for now. Please wait a little and try again."
+    );
+    expect(copilotProviderMessage(404, "Model not found.", "groq")).toBe(
+      "Groq could not find the model. Please try again."
+    );
+    expect(copilotProviderMessage(503, "Service unavailable.", "groq")).toBe(
+      "Groq is experiencing high demand right now. Please try again in a little while."
+    );
+  });
+
+  it("names a malformed provider response honestly", () => {
+    expect(
+      copilotProviderMessage(502, "Malformed response from Groq: no choices in the response.", "groq")
+    ).toBe("The AI service returned a response that could not be understood. Please try again.");
+  });
+
+  it("defaults to the Gemini wording when no provider is given", () => {
+    expect(copilotProviderMessage(429, "Resource exhausted.")).toContain("Gemini's free limit");
+  });
+});

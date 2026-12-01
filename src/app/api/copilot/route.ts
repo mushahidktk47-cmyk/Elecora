@@ -4,17 +4,25 @@
  * Flow: authenticate (401 if signed out) → validate the body →
  * rate-limit (20 messages/hour per user, shared Supabase store so
  * it holds across serverless instances, 429; fails open to the
- * in-memory limiter if the store is unreachable) → check the provider
- * is connected (503 `not_connected` when no Gemini key — nothing is
- * persisted on that path, and no fake assistant message is ever
- * created) → load or create the conversation and persist the user's
- * message → call Gemini with the mode's system prompt and the three
- * tools → execute any tool calls server-side against the real
- * registry/lessons and feed the results back for a final answer →
- * persist the assistant message and return it.
+ * in-memory limiter if the store is unreachable) → check the
+ * provider is connected (503 `not_connected` when the selected
+ * provider has no key — nothing is persisted on that path, and no
+ * fake assistant message is ever created) → load or create the
+ * conversation and persist the user's message → run one provider
+ * turn (Groq by default, Gemini as rollback — see
+ * src/lib/ai/providers/) with the mode's system prompt and the
+ * three tools → execute any tool calls server-side against the
+ * real registry/lessons and feed the results back for a final
+ * answer → persist the assistant message and return it.
  *
  * The route never invents model text: the reply always comes from
- * Gemini, or the request fails with an honest error.
+ * the provider, or the request fails with an honest error.
+ *
+ * Timeouts: the provider phase is bounded (20 s per call, 55 s
+ * total — see src/lib/ai/providers/types.ts) and the route sets
+ * `maxDuration = 60`, so a hung provider can never leave the user
+ * on "Thinking…" until Vercel's 300 s function timeout, as Gemini
+ * did on 1 Dec 2026.
  *
  * If migration 0004_stage2_workspace.sql has not been applied yet,
  * the database calls fail and the route returns a clear 503
@@ -24,17 +32,36 @@
 import { createClient } from "@/lib/supabase/server";
 import { getCopilotMode, isCopilotModeId } from "@/lib/ai/prompts/modes";
 import { modeMismatchMessage } from "@/lib/copilot/mode-lock";
-import { executeToolCall } from "@/lib/ai/tools";
 import { checkCopilotRateLimitWithFallback } from "@/lib/ai/rate-limit";
 import {
-  generateContent,
-  GeminiProviderError,
+  createProviderSession,
   isCopilotConnected,
   notConnectedResponse,
-  type GeminiContent,
-} from "@/lib/ai/gemini";
+  resolveProviderId,
+} from "@/lib/ai/providers";
+import { runProviderTurn, type TurnError } from "@/lib/ai/turn";
+import {
+  ProviderError,
+  ProviderTimeoutError,
+  type CopilotProviderId,
+  type ProviderDiagnostics,
+} from "@/lib/ai/providers/types";
+import type { ProviderHistoryMessage } from "@/lib/ai/gemini";
 
-const MAX_TOOL_ROUNDS = 3;
+// The Gemini tool-round helper lives in the Gemini provider module
+// now; it is re-exported here so the existing regression tests keep
+// importing it from the route.
+export { appendToolRound } from "@/lib/ai/gemini";
+
+/**
+ * Hard cap on this route's execution time (seconds). Vercel's
+ * platform limit for this project was observed at 300 s (the
+ * Gemini hang on 1 Dec 2026 hit it); 60 s keeps every Copilot
+ * request far inside that limit while leaving room for the 55 s
+ * provider-phase deadline plus the database work around it.
+ */
+export const maxDuration = 60;
+
 const MAX_HISTORY_MESSAGES = 20;
 
 function isMissingTable(error: { code?: string; message?: string } | null | undefined): boolean {
@@ -54,73 +81,51 @@ function storageUnavailableResponse(): Response {
 }
 
 /**
- * The user-facing message for a Gemini provider failure, chosen
- * from the provider's own status and detail — never a guess.
+ * The user-facing message for a provider failure, chosen from the
+ * provider's own status and detail — never a guess.
  * The "key rejected" message is only for errors that actually
  * mention the API key: a bare 400 can also be a malformed
  * request (that is how a wrong message role used to surface),
  * and blaming the key for it sends everyone down the wrong
  * path — as happened on 30 Nov 2026. A 503 means the model is
- * overloaded on Google's side, which is temporary; the generic
- * message must not hide that either. Exported for tests.
+ * overloaded on the provider's side, which is temporary; the
+ * generic message must not hide that either. Exported for tests.
+ *
+ * `provider` names the provider in the message ("Gemini" or
+ * "Groq") and picks the right key env var name. It defaults to
+ * "gemini" so the older call sites keep their wording.
  */
-export function copilotProviderMessage(status: number, detail: string): string {
+export function copilotProviderMessage(
+  status: number,
+  detail: string,
+  provider: CopilotProviderId = "gemini"
+): string {
+  const providerName = provider === "groq" ? "Groq" : "Gemini";
+  const keyEnv = provider === "groq" ? "GROQ_API_KEY" : "GEMINI_API_KEY";
   if (detail.toLowerCase().includes("api key")) {
-    return "Gemini rejected the API key. Please check the key saved in Vercel as GEMINI_API_KEY — it may be wrong, expired, or restricted to certain websites or IP addresses.";
+    return `${providerName} rejected the API key. Please check the key saved in Vercel as ${keyEnv} — it may be wrong, expired, or restricted to certain websites or IP addresses.`;
   }
   if (status === 429) {
-    return "Gemini's free limit was reached for now. Please wait a little and try again.";
+    return `${providerName}'s free limit was reached for now. Please wait a little and try again.`;
   }
   if (detail.toLowerCase().includes("thought_signature")) {
     return "The AI service couldn't process this request. Please try again.";
   }
+  if (detail.toLowerCase().includes("malformed")) {
+    return "The AI service returned a response that could not be understood. Please try again.";
+  }
   if (status === 404) {
-    return "Gemini could not find the model. Please try again.";
+    return `${providerName} could not find the model. Please try again.`;
   }
   if (status === 503) {
-    return "Gemini is experiencing high demand right now. Please try again in a little while.";
+    return `${providerName} is experiencing high demand right now. Please try again in a little while.`;
   }
   return "The AI service could not be reached. Please try again.";
 }
 
-/**
- * Append one tool round to the Gemini contents: the model's own
- * reply parts, verbatim, then the results. Gemini's generateContent
- * only accepts roles "user" and "model" — function responses travel
- * as a "user"-role message. The older "function" role is rejected
- * with HTTP 400 ("Role 'function' is not supported") by current
- * models, which used to fail every tool-using Copilot reply.
- *
- * The model parts go back EXACTLY as Gemini returned them (see
- * `modelParts` on GeminiReply). Gemini 3 attaches an opaque
- * `thoughtSignature` to parts — a sibling of `functionCall`, not a
- * key inside it — and rejects the next request with HTTP 400
- * ("Function call is missing a thought_signature") if a replayed
- * part drops it. Rebuilding the parts from name/args loses it; the
- * first attempt at this (commit f32d6950) read it from inside
- * `functionCall`, where it never is, so the 400 kept happening.
- * Exported for tests.
- */
-export function appendToolRound(
-  contents: GeminiContent[],
-  modelParts: Record<string, unknown>[],
-  outcomes: { name: string; ok: boolean; result: unknown; error?: string }[]
-): void {
-  contents.push({
-    role: "model",
-    parts: modelParts,
-  });
-  contents.push({
-    role: "user",
-    parts: outcomes.map((outcome) => ({
-      functionResponse: {
-        name: outcome.name,
-        response: outcome.ok
-          ? { result: outcome.result }
-          : { error: outcome.error ?? "The tool failed." },
-      },
-    })),
-  });
+/** One sanitized diagnostics line per turn (no user content, no keys, no raw bodies). */
+function logDiagnostics(diagnostics: ProviderDiagnostics): void {
+  console.info(`Copilot diagnostics: ${JSON.stringify(diagnostics)}`);
 }
 
 export async function POST(request: Request): Promise<Response> {
@@ -170,6 +175,7 @@ export async function POST(request: Request): Promise<Response> {
     }
     const userId = claimsData.claims.sub as string;
     const copilotMode = getCopilotMode(mode)!;
+    const providerId = resolveProviderId();
 
     // Shared rate limit (Supabase-backed, so it holds across
     // serverless instances). If the store is unreachable the check
@@ -262,69 +268,59 @@ export async function POST(request: Request): Promise<Response> {
       .limit(MAX_HISTORY_MESSAGES + 1);
 
     // The just-inserted user message is the newest row; everything
-    // older is history, in chronological order.
-    const history: GeminiContent[] = (historyRows ?? [])
+    // older is history, in chronological order. History is plain
+    // text only — prior tool calls are not reconstructed (same as
+    // the Gemini path always did).
+    const history: ProviderHistoryMessage[] = (historyRows ?? [])
       .slice(1)
       .reverse()
       .map((row) => ({
-        role: row.role === "assistant" ? ("model" as const) : ("user" as const),
-        parts: [{ text: row.content as string }],
+        role: row.role === "assistant" ? ("assistant" as const) : ("user" as const),
+        content: row.content as string,
       }));
 
-    const contents: GeminiContent[] = [
-      ...history,
-      { role: "user", parts: [{ text: trimmedMessage }] },
-    ];
-
-    // --- Call Gemini, executing tool calls server-side ---
-    // Each stored call keeps its success/failure status (`ok` and
-    // `error`) alongside the result — the UI badge is driven by this
-    // stored status, never by the model's words (P1+P5).
-    const toolCalls: {
+    // --- Run one provider turn, executing tool calls server-side ---
+    // The turn loop lives in src/lib/ai/turn.ts and is provider
+    // agnostic: it calls the session, runs each tool call through
+    // the real registry/lessons, and feeds results back. Each
+    // stored call keeps its success/failure status (`ok` and
+    // `error`) alongside the result — the UI badge is driven by
+    // this stored status, never by the model's words (P1+P5).
+    const session = createProviderSession(copilotMode.systemPrompt, history, trimmedMessage);
+    let finalText: string;
+    let toolCalls: {
       name: string;
       args: unknown;
       ok: boolean;
       result: unknown;
       error?: string;
-    }[] = [];
-    let finalText = "";
+    }[];
     try {
-      for (let round = 0; round < MAX_TOOL_ROUNDS; round++) {
-        const reply = await generateContent({ systemPrompt: copilotMode.systemPrompt, contents });
-
-        if (reply.text) finalText = reply.text;
-
-        if (reply.functionCalls.length === 0) break;
-
-        // Feed the model's own reply back verbatim, then the results.
-        const outcomes = reply.functionCalls.map((call) => {
-          const outcome = executeToolCall(call.name, call.args);
-          toolCalls.push({
-            name: call.name,
-            args: call.args,
-            ok: outcome.ok,
-            result: outcome.result,
-            ...(outcome.error ? { error: outcome.error } : {}),
-          });
-          return {
-            name: call.name,
-            ok: outcome.ok,
-            result: outcome.result,
-            error: outcome.error,
-          };
-        });
-        appendToolRound(contents, reply.modelParts, outcomes);
-
-        // If the model only called tools and gave no text, loop for
-        // the final answer. If this was the last round, finalText
-        // stays whatever text was produced (possibly empty).
-      }
+      const turn = await runProviderTurn(session);
+      finalText = turn.text;
+      toolCalls = turn.toolCalls;
+      logDiagnostics(turn.diagnostics);
     } catch (error) {
       // Log the provider's own status server-side (Vercel logs) so
-      // the real cause is visible there. The user only ever sees
-      // the friendly message from copilotProviderMessage — never
-      // the key or raw details.
-      if (error instanceof GeminiProviderError) {
+      // the real cause is visible there, plus the sanitized
+      // diagnostics (provider, model, duration, status, finish
+      // reason, rounds, whether a calculation succeeded). The user
+      // only ever sees the friendly message from
+      // copilotProviderMessage — never the key or raw details.
+      const diagnostics = (error as TurnError).diagnostics;
+      if (diagnostics) logDiagnostics(diagnostics);
+      if (error instanceof ProviderTimeoutError) {
+        console.error("Copilot provider error: provider call timed out.");
+        return Response.json(
+          {
+            ok: false,
+            error: "provider_error",
+            message: "The AI service is taking too long. Please try again in a little while.",
+          },
+          { status: 502 }
+        );
+      }
+      if (error instanceof ProviderError) {
         console.error(
           `Copilot provider error: HTTP ${error.status} — ${error.message}`
         );
@@ -332,16 +328,26 @@ export async function POST(request: Request): Promise<Response> {
           {
             ok: false,
             error: "provider_error",
-            message: copilotProviderMessage(error.status, error.message),
+            message: copilotProviderMessage(error.status, error.message, providerId),
           },
           { status: 502 }
         );
-      } else {
-        console.error(
-          "Copilot provider error:",
-          error instanceof Error ? error.message : "unknown"
+      }
+      if (error instanceof Error && error.message.toLowerCase().includes("malformed")) {
+        console.error(`Copilot provider error: ${error.message}`);
+        return Response.json(
+          {
+            ok: false,
+            error: "provider_error",
+            message: copilotProviderMessage(502, error.message, providerId),
+          },
+          { status: 502 }
         );
       }
+      console.error(
+        "Copilot provider error:",
+        error instanceof Error ? error.message : "unknown"
+      );
       return Response.json(
         {
           ok: false,
