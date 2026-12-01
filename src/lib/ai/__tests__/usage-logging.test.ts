@@ -787,6 +787,24 @@ describe("migration 0008 (server-only access)", () => {
   });
 });
 
+describe("migration 0009 (tighten leftover grants)", () => {
+  const sql = readFileSync(
+    join(process.cwd(), "supabase/migrations/0009_ai_provider_usage_tighten_grants.sql"),
+    "utf8"
+  );
+
+  it("revokes TRUNCATE, REFERENCES and TRIGGER from anon, authenticated and service_role", () => {
+    expect(sql).toMatch(
+      /revoke\s+truncate,\s*references,\s*trigger\s+on\s+public\.ai_provider_usage\s+from\s+anon,\s*authenticated,\s*service_role/i
+    );
+  });
+
+  it("does not touch the service-role INSERT grant", () => {
+    expect(sql).not.toMatch(/revoke\s+insert/i);
+    expect(sql).not.toMatch(/^\s*grant\s/im);
+  });
+});
+
 describe("Copilot route wiring (service-role logger)", () => {
   it("builds the usage logger with no argument — never the request-scoped client", () => {
     // No POST harness exists in this repo, so the wiring is pinned
