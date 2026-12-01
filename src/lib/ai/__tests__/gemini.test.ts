@@ -105,7 +105,7 @@ describe("generateContent — provider errors", () => {
     expect((caught as Error).message).toContain("API key not valid");
   });
 
-  it("keeps the model's thoughtSignature on a function call so the tool round can replay it", async () => {
+  it("returns the model's raw parts verbatim, with a part-level thoughtSignature kept as a sibling of functionCall", async () => {
     process.env.GEMINI_API_KEY = "test-key";
     globalThis.fetch = async () =>
       new Response(
@@ -114,12 +114,14 @@ describe("generateContent — provider errors", () => {
             {
               content: {
                 parts: [
+                  { text: "Let me open that calculator." },
                   {
                     functionCall: {
                       name: "open_calculator",
                       args: { calculator: "ohms-law" },
-                      thoughtSignature: "EiYqA1...",
                     },
+                    // Part-level field — NOT inside functionCall.
+                    thoughtSignature: "EiYqA1...",
                   },
                 ],
               },
@@ -130,11 +132,21 @@ describe("generateContent — provider errors", () => {
       );
     const reply = await generateContent({ systemPrompt: "x", contents: [] });
     expect(reply.functionCalls).toEqual([
-      { name: "open_calculator", args: { calculator: "ohms-law" }, thoughtSignature: "EiYqA1..." },
+      { name: "open_calculator", args: { calculator: "ohms-law" } },
+    ]);
+    // The tool round replays these parts exactly as returned, so the
+    // signature survives (commit f32d6950 read it from inside
+    // functionCall, where it never is, and the 400 kept happening).
+    expect(reply.modelParts).toEqual([
+      { text: "Let me open that calculator." },
+      {
+        functionCall: { name: "open_calculator", args: { calculator: "ohms-law" } },
+        thoughtSignature: "EiYqA1...",
+      },
     ]);
   });
 
-  it("leaves thoughtSignature off when Gemini sends none", async () => {
+  it("returns the raw parts verbatim when Gemini sends no signature", async () => {
     process.env.GEMINI_API_KEY = "test-key";
     globalThis.fetch = async () =>
       new Response(
@@ -151,5 +163,6 @@ describe("generateContent — provider errors", () => {
       );
     const reply = await generateContent({ systemPrompt: "x", contents: [] });
     expect(reply.functionCalls).toEqual([{ name: "calculate", args: {} }]);
+    expect(reply.modelParts).toEqual([{ functionCall: { name: "calculate", args: {} } }]);
   });
 });

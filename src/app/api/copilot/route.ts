@@ -85,32 +85,30 @@ export function copilotProviderMessage(status: number, detail: string): string {
 
 /**
  * Append one tool round to the Gemini contents: the model's own
- * function-call part, then the results. Gemini's generateContent
+ * reply parts, verbatim, then the results. Gemini's generateContent
  * only accepts roles "user" and "model" — function responses travel
  * as a "user"-role message. The older "function" role is rejected
  * with HTTP 400 ("Role 'function' is not supported") by current
  * models, which used to fail every tool-using Copilot reply.
  *
- * The replayed function-call part must also carry the model's
- * thoughtSignature when it sent one (1 Dec 2026: a tool round
- * failed with HTTP 400 "Function call is missing a
- * thought_signature" because the rebuilt call dropped it).
+ * The model parts go back EXACTLY as Gemini returned them (see
+ * `modelParts` on GeminiReply). Gemini 3 attaches an opaque
+ * `thoughtSignature` to parts — a sibling of `functionCall`, not a
+ * key inside it — and rejects the next request with HTTP 400
+ * ("Function call is missing a thought_signature") if a replayed
+ * part drops it. Rebuilding the parts from name/args loses it; the
+ * first attempt at this (commit f32d6950) read it from inside
+ * `functionCall`, where it never is, so the 400 kept happening.
  * Exported for tests.
  */
 export function appendToolRound(
   contents: GeminiContent[],
-  calls: { name: string; args: unknown; thoughtSignature?: string }[],
+  modelParts: Record<string, unknown>[],
   outcomes: { name: string; ok: boolean; result: unknown; error?: string }[]
 ): void {
   contents.push({
     role: "model",
-    parts: calls.map((call) => ({
-      functionCall: {
-        name: call.name,
-        args: call.args,
-        ...(call.thoughtSignature ? { thoughtSignature: call.thoughtSignature } : {}),
-      },
-    })),
+    parts: modelParts,
   });
   contents.push({
     role: "user",
@@ -298,7 +296,7 @@ export async function POST(request: Request): Promise<Response> {
 
         if (reply.functionCalls.length === 0) break;
 
-        // Feed the model's own function-call part back, then the results.
+        // Feed the model's own reply back verbatim, then the results.
         const outcomes = reply.functionCalls.map((call) => {
           const outcome = executeToolCall(call.name, call.args);
           toolCalls.push({
@@ -315,7 +313,7 @@ export async function POST(request: Request): Promise<Response> {
             error: outcome.error,
           };
         });
-        appendToolRound(contents, reply.functionCalls, outcomes);
+        appendToolRound(contents, reply.modelParts, outcomes);
 
         // If the model only called tools and gave no text, loop for
         // the final answer. If this was the last round, finalText

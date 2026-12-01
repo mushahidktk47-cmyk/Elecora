@@ -17,12 +17,12 @@ describe("appendToolRound", () => {
     ];
     appendToolRound(
       contents,
-      [{ name: "calculate", args: { calculator: "ohms-law", inputs: { voltage: 12, current: 3 } } }],
+      [{ functionCall: { name: "calculate", args: { calculator: "ohms-law", inputs: { voltage: 12, current: 3 } } } }],
       [{ name: "calculate", ok: true, result: { value: 4, unit: "Ω" } }]
     );
 
     expect(contents).toHaveLength(3);
-    // The model's own function-call part.
+    // The model's own reply part, verbatim.
     expect(contents[1].role).toBe("model");
     expect(contents[1].parts[0]).toEqual({
       functionCall: {
@@ -48,7 +48,7 @@ describe("appendToolRound", () => {
     ];
     appendToolRound(
       contents,
-      [{ name: "calculate", args: {} }],
+      [{ functionCall: { name: "calculate", args: {} } }],
       [{ name: "calculate", ok: false, result: null, error: "Resistance must be greater than 0." }]
     );
     expect(contents[2].role).toBe("user");
@@ -60,21 +60,29 @@ describe("appendToolRound", () => {
     });
   });
 
-  it("replays the model's thoughtSignature with the function call (1 Dec 2026: Gemini 400 without it)", () => {
+  it("replays the model's parts verbatim, with thoughtSignature as a sibling of functionCall (1 Dec 2026: Gemini 400 without it)", () => {
     const contents: GeminiContent[] = [
       { role: "user", parts: [{ text: "Explain Ohm's Law." }] },
     ];
     appendToolRound(
       contents,
-      [{ name: "open_calculator", args: { calculator: "ohms-law" }, thoughtSignature: "EiYqA1..." }],
+      [
+        {
+          functionCall: { name: "open_calculator", args: { calculator: "ohms-law" } },
+          thoughtSignature: "EiYqA1...",
+        },
+      ],
       [{ name: "open_calculator", ok: true, result: { opened: true } }]
     );
+    // The signature must ride as a part-level sibling, exactly as
+    // Gemini returned it — the f32d6950 attempt put it inside
+    // functionCall, where Gemini never looks, so the 400 persisted.
     expect(contents[1].parts[0]).toEqual({
       functionCall: {
         name: "open_calculator",
         args: { calculator: "ohms-law" },
-        thoughtSignature: "EiYqA1...",
       },
+      thoughtSignature: "EiYqA1...",
     });
   });
 });
