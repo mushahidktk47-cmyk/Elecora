@@ -59,6 +59,24 @@ describe("appendToolRound", () => {
       },
     });
   });
+
+  it("replays the model's thoughtSignature with the function call (1 Dec 2026: Gemini 400 without it)", () => {
+    const contents: GeminiContent[] = [
+      { role: "user", parts: [{ text: "Explain Ohm's Law." }] },
+    ];
+    appendToolRound(
+      contents,
+      [{ name: "open_calculator", args: { calculator: "ohms-law" }, thoughtSignature: "EiYqA1..." }],
+      [{ name: "open_calculator", ok: true, result: { opened: true } }]
+    );
+    expect(contents[1].parts[0]).toEqual({
+      functionCall: {
+        name: "open_calculator",
+        args: { calculator: "ohms-law" },
+        thoughtSignature: "EiYqA1...",
+      },
+    });
+  });
 });
 
 /**
@@ -90,5 +108,14 @@ describe("copilotProviderMessage", () => {
   it("names quota for 429 and a missing model for 404", () => {
     expect(copilotProviderMessage(429, "Resource exhausted.")).toContain("free limit was reached");
     expect(copilotProviderMessage(404, "Model not found.")).toContain("could not find the model");
+  });
+
+  it("names a thought_signature 400 honestly instead of the generic banner", () => {
+    expect(
+      copilotProviderMessage(
+        400,
+        "Gemini request failed with HTTP 400: Function call is missing a thought_signature in functionCall parts."
+      )
+    ).toBe("The AI service couldn't process this request. Please try again.");
   });
 });

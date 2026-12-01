@@ -104,4 +104,52 @@ describe("generateContent — provider errors", () => {
     expect((caught as GeminiProviderError).status).toBe(400);
     expect((caught as Error).message).toContain("API key not valid");
   });
+
+  it("keeps the model's thoughtSignature on a function call so the tool round can replay it", async () => {
+    process.env.GEMINI_API_KEY = "test-key";
+    globalThis.fetch = async () =>
+      new Response(
+        JSON.stringify({
+          candidates: [
+            {
+              content: {
+                parts: [
+                  {
+                    functionCall: {
+                      name: "open_calculator",
+                      args: { calculator: "ohms-law" },
+                      thoughtSignature: "EiYqA1...",
+                    },
+                  },
+                ],
+              },
+            },
+          ],
+        }),
+        { status: 200, headers: { "Content-Type": "application/json" } }
+      );
+    const reply = await generateContent({ systemPrompt: "x", contents: [] });
+    expect(reply.functionCalls).toEqual([
+      { name: "open_calculator", args: { calculator: "ohms-law" }, thoughtSignature: "EiYqA1..." },
+    ]);
+  });
+
+  it("leaves thoughtSignature off when Gemini sends none", async () => {
+    process.env.GEMINI_API_KEY = "test-key";
+    globalThis.fetch = async () =>
+      new Response(
+        JSON.stringify({
+          candidates: [
+            {
+              content: {
+                parts: [{ functionCall: { name: "calculate", args: {} } }],
+              },
+            },
+          ],
+        }),
+        { status: 200, headers: { "Content-Type": "application/json" } }
+      );
+    const reply = await generateContent({ systemPrompt: "x", contents: [] });
+    expect(reply.functionCalls).toEqual([{ name: "calculate", args: {} }]);
+  });
 });

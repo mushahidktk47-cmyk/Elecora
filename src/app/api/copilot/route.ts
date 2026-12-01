@@ -71,6 +71,9 @@ export function copilotProviderMessage(status: number, detail: string): string {
   if (status === 429) {
     return "Gemini's free limit was reached for now. Please wait a little and try again.";
   }
+  if (detail.toLowerCase().includes("thought_signature")) {
+    return "The AI service couldn't process this request. Please try again.";
+  }
   if (status === 404) {
     return "Gemini could not find the model. Please try again.";
   }
@@ -87,17 +90,26 @@ export function copilotProviderMessage(status: number, detail: string): string {
  * as a "user"-role message. The older "function" role is rejected
  * with HTTP 400 ("Role 'function' is not supported") by current
  * models, which used to fail every tool-using Copilot reply.
+ *
+ * The replayed function-call part must also carry the model's
+ * thoughtSignature when it sent one (1 Dec 2026: a tool round
+ * failed with HTTP 400 "Function call is missing a
+ * thought_signature" because the rebuilt call dropped it).
  * Exported for tests.
  */
 export function appendToolRound(
   contents: GeminiContent[],
-  calls: { name: string; args: unknown }[],
+  calls: { name: string; args: unknown; thoughtSignature?: string }[],
   outcomes: { name: string; ok: boolean; result: unknown; error?: string }[]
 ): void {
   contents.push({
     role: "model",
     parts: calls.map((call) => ({
-      functionCall: { name: call.name, args: call.args },
+      functionCall: {
+        name: call.name,
+        args: call.args,
+        ...(call.thoughtSignature ? { thoughtSignature: call.thoughtSignature } : {}),
+      },
     })),
   });
   contents.push({

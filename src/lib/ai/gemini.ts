@@ -67,6 +67,14 @@ export interface GeminiContent {
 export interface GeminiFunctionCall {
   name: string;
   args: unknown;
+  /**
+   * Opaque signature Gemini attaches to a function-call part when
+   * the model thinks. It must be sent back unchanged when the call
+   * is replayed into the next request (see appendToolRound) —
+   * current models reject the replayed call with HTTP 400
+   * ("Function call is missing a thought_signature") without it.
+   */
+  thoughtSignature?: string;
 }
 
 export interface GeminiReply {
@@ -80,7 +88,7 @@ interface GeminiApiResponse {
     content?: {
       parts?: {
         text?: string;
-        functionCall?: { name: string; args?: unknown };
+        functionCall?: { name: string; args?: unknown; thoughtSignature?: string };
       }[];
     };
   }[];
@@ -149,6 +157,11 @@ export async function generateContent(options: {
     .map((part) => ({
       name: part.functionCall!.name,
       args: part.functionCall!.args ?? {},
+      // Keep the signature when Gemini sends one; the next request
+      // must echo it back with the replayed call (see appendToolRound).
+      ...(part.functionCall!.thoughtSignature
+        ? { thoughtSignature: part.functionCall!.thoughtSignature }
+        : {}),
     }));
 
   return { text, functionCalls };
