@@ -27,6 +27,15 @@
 
 import { copilotToolSchemas } from "@/lib/ai/tools";
 import {
+  isUsageMissing,
+  mapGroqUsage,
+  statusForProviderFailure,
+  truncateError,
+  type UsageLoggingContext,
+  type UsageStatus,
+  type UsageTokenCounts,
+} from "@/lib/ai/usage-logging";
+import {
   PROVIDER_MAX_RETRIES,
   ProviderError,
   ProviderTimeoutError,
@@ -159,7 +168,15 @@ async function readErrorDetail(response: Response): Promise<string | undefined> 
 export function createGroqSession(
   systemPrompt: string,
   history: { role: "user" | "assistant"; content: string }[],
-  userMessage: string
+  userMessage: string,
+  /**
+   * Usage accounting (P0-3). When given, every HTTP attempt this
+   * session makes is logged (one row per attempt, retries
+   * included) — the logger never throws, so logging can never
+   * break the turn. When absent, the session behaves exactly as
+   * before and nothing is logged.
+   */
+  logging?: UsageLoggingContext
 ): ProviderSession {
   // History messages are plain text: prior tool calls are NOT
   // reconstructed (same as the existing Gemini path) — only the
@@ -184,7 +201,7 @@ export function createGroqSession(
    */
   let lastAssistantMessage: GroqAssistantMessage | null = null;
 
-  async function complete(signal?: AbortSignal): Promise<ProviderReply> {
+  async function complete(signal?: AbortSignal, roundNo = 1): Promise<ProviderReply> {
     throwIfAborted(signal);
 
     const apiKey = process.env.GROQ_API_KEY?.trim();
@@ -195,11 +212,46 @@ export function createGroqSession(
       );
     }
 
+    /**
+     * Record one HTTP attempt (P0-3). No-op without a logging
+     * context. The logger never throws, so this await can never
+     * break the turn — but it IS awaited, so a row exists for the
+     * attempt before the loop retries or returns.
+     */
+    async function logAttempt(fields: {
+      status: UsageStatus;
+      httpStatus: number | null;
+      durationMs: number;
+      attemptNo: number;
+      usage: UsageTokenCounts | null;
+      error?: string | null;
+    }): Promise<void> {
+      if (!logging) return;
+      await logging.logger.log({
+        userId: logging.userId,
+        turnId: logging.turnId,
+        provider: "groq",
+        model,
+        environment: logging.environment,
+        inputTokens: fields.usage?.inputTokens ?? null,
+        outputTokens: fields.usage?.outputTokens ?? null,
+        totalTokens: fields.usage?.totalTokens ?? null,
+        durationMs: fields.durationMs,
+        status: fields.status,
+        httpStatus: fields.httpStatus,
+        roundNo,
+        attemptNo: fields.attemptNo,
+        usageMissing: isUsageMissing(fields.usage),
+        error: fields.error ?? null,
+      });
+    }
+
     let lastStatus: number | null = null;
     let lastRetryAfter: number | undefined;
 
     for (let attempt = 0; attempt <= PROVIDER_MAX_RETRIES; attempt++) {
       throwIfAborted(signal);
+      const attemptStartedAt = Date.now();
       let response: Response;
       try {
         response = await fetch(GROQ_ENDPOINT, {
@@ -218,19 +270,38 @@ export function createGroqSession(
           signal,
         });
       } catch (error) {
-        // Aborted by the caller: stop retrying immediately.
-        if (isAbortError(error) || signal?.aborted) throw new ProviderTimeoutError();
+        // Aborted by the caller: stop retrying immediately. The
+        // request was in flight, so it counts as a timed-out call.
+        if (isAbortError(error) || signal?.aborted) {
+          await logAttempt({
+            status: "timeout",
+            httpStatus: null,
+            durationMs: Date.now() - attemptStartedAt,
+            attemptNo: attempt + 1,
+            usage: null,
+            error: "Provider call timed out.",
+          });
+          throw new ProviderTimeoutError();
+        }
         // Transport failure (no HTTP status — status 0 by
         // convention): retryable, then wrapped so the route can
         // report it honestly instead of leaking a raw fetch error.
+        const transportMessage = `Groq request failed: ${
+          error instanceof Error ? error.message : "network error"
+        }`;
+        await logAttempt({
+          status: "error",
+          httpStatus: null,
+          durationMs: Date.now() - attemptStartedAt,
+          attemptNo: attempt + 1,
+          usage: null,
+          error: truncateError(transportMessage),
+        });
         if (attempt < PROVIDER_MAX_RETRIES) {
           await sleep(RETRY_BACKOFF_SECONDS[attempt] * 1000, signal);
           continue;
         }
-        throw new ProviderError(
-          0,
-          `Groq request failed: ${error instanceof Error ? error.message : "network error"}`
-        );
+        throw new ProviderError(0, transportMessage);
       }
 
       lastStatus = response.status;
@@ -240,6 +311,18 @@ export function createGroqSession(
         if (retryAfter !== undefined) lastRetryAfter = retryAfter;
         const detail = await readErrorDetail(response);
         const retryable = isRetryableStatus(response.status);
+        // Log the attempt before deciding retry vs throw, so a
+        // retried 429/5xx leaves one row per attempt.
+        await logAttempt({
+          status: statusForProviderFailure(response.status, false),
+          httpStatus: response.status,
+          durationMs: Date.now() - attemptStartedAt,
+          attemptNo: attempt + 1,
+          usage: null,
+          error: truncateError(
+            detail ?? `Groq request failed with HTTP ${response.status}`
+          ),
+        });
         if (retryable && attempt < PROVIDER_MAX_RETRIES) {
           const waitSeconds = retryAfter ?? RETRY_BACKOFF_SECONDS[attempt];
           await sleep(waitSeconds * 1000, signal);
@@ -266,6 +349,14 @@ export function createGroqSession(
       try {
         body = await response.json();
       } catch {
+        await logAttempt({
+          status: "error",
+          httpStatus: response.status,
+          durationMs: Date.now() - attemptStartedAt,
+          attemptNo: attempt + 1,
+          usage: null,
+          error: "Malformed response from Groq: response body was not valid JSON.",
+        });
         throw new Error("Malformed response from Groq: response body was not valid JSON.");
       }
       if (
@@ -275,6 +366,14 @@ export function createGroqSession(
         !isRecord(body.choices[0]) ||
         !isRecord(body.choices[0].message)
       ) {
+        await logAttempt({
+          status: "error",
+          httpStatus: response.status,
+          durationMs: Date.now() - attemptStartedAt,
+          attemptNo: attempt + 1,
+          usage: null,
+          error: "Malformed response from Groq: no choices in the response.",
+        });
         throw new Error("Malformed response from Groq: no choices in the response.");
       }
       const choice = body.choices[0] as Record<string, unknown>;
@@ -321,6 +420,17 @@ export function createGroqSession(
         content: rawContent,
         ...(rawToolCalls.length > 0 ? { tool_calls: rawToolCalls } : {}),
       };
+
+      // Success: record the call with the usage Groq actually
+      // returned (null counts + usage_missing when it sent none).
+      await logAttempt({
+        status: "success",
+        httpStatus: response.status,
+        durationMs: Date.now() - attemptStartedAt,
+        attemptNo: attempt + 1,
+        usage: mapGroqUsage(body),
+        error: null,
+      });
 
       return { text, toolCalls, finishReason };
     }

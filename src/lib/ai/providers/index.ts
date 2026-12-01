@@ -16,6 +16,7 @@
 
 import { createGeminiSession, isCopilotConnected as isGeminiConnected, type ProviderHistoryMessage } from "../gemini";
 import { createGroqSession, isGroqConfigured } from "./groq";
+import type { UsageLoggingContext } from "../usage-logging";
 import type { CopilotProviderId, ProviderSession } from "./types";
 
 /** Which provider serves Copilot requests. Defaults to Groq; "gemini" selects the rollback provider. */
@@ -55,10 +56,17 @@ export function notConnectedResponse(): Response {
 export function createProviderSession(
   systemPrompt: string,
   history: ProviderHistoryMessage[],
-  userMessage: string
+  userMessage: string,
+  /**
+   * Usage accounting (P0-3). When given, the session logs every
+   * provider call it makes (one row per attempt). Optional, so
+   * existing callers and tests that build sessions without it keep
+   * working with no logging.
+   */
+  logging?: UsageLoggingContext
 ): ProviderSession {
   if (resolveProviderId() === "groq") {
-    return createGroqSession(systemPrompt, history, userMessage);
+    return createGroqSession(systemPrompt, history, userMessage, logging);
   }
-  return createGeminiSession(systemPrompt, history, userMessage);
+  return createGeminiSession(systemPrompt, history, userMessage, logging);
 }

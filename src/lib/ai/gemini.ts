@@ -9,6 +9,14 @@
  */
 
 import { copilotToolDeclarations } from "./tools";
+import {
+  isUsageMissing,
+  mapGeminiUsageMetadata,
+  statusForProviderFailure,
+  truncateError,
+  type UsageLoggingContext,
+  type UsageTokenCounts,
+} from "./usage-logging";
 import type {
   ProviderReply,
   ProviderSession,
@@ -79,6 +87,14 @@ export interface GeminiReply {
   text: string;
   functionCalls: GeminiFunctionCall[];
   /**
+   * Token counts from the response's `usageMetadata`
+   * (promptTokenCount / candidatesTokenCount / totalTokenCount),
+   * mapped to the shared shape. Null when Gemini sent no usable
+   * usage metadata — the session then records the call with
+   * usage_missing. Never prompt or response text.
+   */
+  usage: UsageTokenCounts | null;
+  /**
    * The model's reply parts EXACTLY as Gemini returned them.
    * Gemini 3 models attach an opaque `thoughtSignature` to parts
    * (a sibling of `functionCall`, not a key inside it) and reject
@@ -104,6 +120,12 @@ interface GeminiApiResponse {
       }[];
     };
   }[];
+  /** Token counts for the call (P0-3 usage accounting). */
+  usageMetadata?: {
+    promptTokenCount?: number;
+    candidatesTokenCount?: number;
+    totalTokenCount?: number;
+  };
   error?: { message?: string };
 }
 
@@ -176,7 +198,12 @@ export async function generateContent(options: {
 
   // Return the parts verbatim: rebuilding them from name/args
   // drops the part-level thoughtSignature Gemini 3 requires.
-  return { text, functionCalls, modelParts: parts as Record<string, unknown>[] };
+  return {
+    text,
+    functionCalls,
+    modelParts: parts as Record<string, unknown>[],
+    usage: mapGeminiUsageMetadata(data),
+  };
 }
 
 /**
@@ -238,7 +265,15 @@ export type ProviderHistoryMessage = {
 export function createGeminiSession(
   systemPrompt: string,
   history: ProviderHistoryMessage[],
-  userMessage: string
+  userMessage: string,
+  /**
+   * Usage accounting (P0-3). When given, every generateContent
+   * call is logged (one row per call — Gemini has no retry loop,
+   * so attemptNo is always 1). The logger never throws, so logging
+   * can never break the turn. When absent, the session behaves
+   * exactly as before and nothing is logged.
+   */
+  logging?: UsageLoggingContext
 ): ProviderSession {
   const contents: GeminiContent[] = [
     ...history.map((row) => ({
@@ -249,12 +284,70 @@ export function createGeminiSession(
   ];
   let lastModelParts: Record<string, unknown>[] | null = null;
 
+  /** Is this the AbortError fetch throws when its signal aborts? */
+  function isAbortError(error: unknown): boolean {
+    return error instanceof Error && error.name === "AbortError";
+  }
+
   return {
     provider: "gemini",
     model: GEMINI_MODEL,
-    async complete(signal?: AbortSignal): Promise<ProviderReply> {
-      const reply = await generateContent({ systemPrompt, contents, signal });
+    async complete(signal?: AbortSignal, roundNo = 1): Promise<ProviderReply> {
+      const startedAt = Date.now();
+      let reply: Awaited<ReturnType<typeof generateContent>>;
+      try {
+        reply = await generateContent({ systemPrompt, contents, signal });
+      } catch (error) {
+        // No key configured means no HTTP call was ever made, so
+        // there is no provider call to record — the route already
+        // refuses this case with `not_connected` before a session
+        // is built, so this path is unreachable in production.
+        const noKey =
+          error instanceof Error && error.message === "Gemini API key is not configured.";
+        if (logging && !noKey) {
+          const aborted = isAbortError(error) || signal?.aborted === true;
+          const httpStatus =
+            error instanceof GeminiProviderError ? error.status : null;
+          await logging.logger.log({
+            userId: logging.userId,
+            turnId: logging.turnId,
+            provider: "gemini",
+            model: GEMINI_MODEL,
+            environment: logging.environment,
+            inputTokens: null,
+            outputTokens: null,
+            totalTokens: null,
+            durationMs: Date.now() - startedAt,
+            status: statusForProviderFailure(httpStatus, aborted),
+            httpStatus,
+            roundNo,
+            attemptNo: 1,
+            usageMissing: true,
+            error: truncateError(error instanceof Error ? error.message : "Gemini request failed."),
+          });
+        }
+        throw error;
+      }
       lastModelParts = reply.modelParts;
+      if (logging) {
+        await logging.logger.log({
+          userId: logging.userId,
+          turnId: logging.turnId,
+          provider: "gemini",
+          model: GEMINI_MODEL,
+          environment: logging.environment,
+          inputTokens: reply.usage?.inputTokens ?? null,
+          outputTokens: reply.usage?.outputTokens ?? null,
+          totalTokens: reply.usage?.totalTokens ?? null,
+          durationMs: Date.now() - startedAt,
+          status: "success",
+          httpStatus: 200,
+          roundNo,
+          attemptNo: 1,
+          usageMissing: isUsageMissing(reply.usage),
+          error: null,
+        });
+      }
       return {
         text: reply.text,
         toolCalls: reply.functionCalls.map((call, index) => ({

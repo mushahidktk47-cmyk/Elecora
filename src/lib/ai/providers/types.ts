@@ -64,8 +64,14 @@ export interface ToolOutcome {
 export interface ProviderSession {
   provider: CopilotProviderId;
   model: string;
-  /** One provider call. `signal` aborts the call (per-call timeout / total deadline). */
-  complete(signal?: AbortSignal): Promise<ProviderReply>;
+  /**
+   * One provider call. `signal` aborts the call (per-call timeout /
+   * total deadline). `roundNo` is the 1-based tool-call round
+   * within the turn, supplied by the turn loop for usage
+   * accounting (P0-3) — sessions that log their calls record it
+   * on every row; it defaults to 1 when a caller does not pass it.
+   */
+  complete(signal?: AbortSignal, roundNo?: number): Promise<ProviderReply>;
   /**
    * Append the model's own tool-call reply and the executed
    * results to the conversation, exactly as the provider's

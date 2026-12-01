@@ -121,7 +121,10 @@ export async function runProviderTurn(
       const perCall = AbortSignal.timeout(PROVIDER_CALL_TIMEOUT_MS);
       const signal = AbortSignal.any([deadlineSignal, perCall]);
 
-      const reply = await session.complete(signal);
+      // The round number (1-based) goes to the session so usage
+      // accounting (P0-3) can record which round each provider
+      // call belongs to.
+      const reply = await session.complete(signal, round + 1);
       rounds += 1;
       lastFinishReason = reply.finishReason;
 
