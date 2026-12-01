@@ -217,6 +217,13 @@ export function createGroqSession(
      * context. The logger never throws, so this await can never
      * break the turn — but it IS awaited, so a row exists for the
      * attempt before the loop retries or returns.
+     *
+     * P0-4: a RETRIED attempt (attemptNo >= 2) also reconciles its
+     * own budget reservation here, with this attempt's own usage
+     * (0 when the provider sent none). The reservation itself was
+     * made before the retry's fetch, at the top of the attempt
+     * loop below. Attempt 1 is never reconciled here — the
+     * turn-loop guard (src/lib/ai/turn.ts) owns it.
      */
     async function logAttempt(fields: {
       status: UsageStatus;
@@ -244,6 +251,16 @@ export function createGroqSession(
         usageMissing: isUsageMissing(fields.usage),
         error: fields.error ?? null,
       });
+      if (logging.budget && fields.attemptNo >= 2) {
+        // Reconcile never throws, so this cannot break the turn.
+        await logging.budget.reconcile({
+          turnId: logging.turnId,
+          provider: "groq",
+          roundNo,
+          attemptNo: fields.attemptNo,
+          actualTokens: fields.usage?.totalTokens ?? 0,
+        });
+      }
     }
 
     let lastStatus: number | null = null;
@@ -251,6 +268,22 @@ export function createGroqSession(
 
     for (let attempt = 0; attempt <= PROVIDER_MAX_RETRIES; attempt++) {
       throwIfAborted(signal);
+      // P0-4: a RETRY (attempt 2+) reserves its own budget hold
+      // before the fetch — each retry is its own provider call and
+      // reserves separately, like the usage rows do. A denial
+      // throws BudgetDeniedError here, so no fetch is made.
+      // Attempt 1 is reserved by the turn-loop guard, not here.
+      if (attempt > 0 && logging?.budget) {
+        await logging.budget.reserve({
+          userId: logging.userId,
+          turnId: logging.turnId,
+          provider: "groq",
+          model,
+          environment: logging.environment,
+          roundNo,
+          attemptNo: attempt + 1,
+        });
+      }
       const attemptStartedAt = Date.now();
       let response: Response;
       try {
@@ -423,16 +456,19 @@ export function createGroqSession(
 
       // Success: record the call with the usage Groq actually
       // returned (null counts + usage_missing when it sent none).
+      // The same usage rides on the reply so the turn loop can
+      // reconcile the P0-4 budget reservation against it.
+      const usage = mapGroqUsage(body);
       await logAttempt({
         status: "success",
         httpStatus: response.status,
         durationMs: Date.now() - attemptStartedAt,
         attemptNo: attempt + 1,
-        usage: mapGroqUsage(body),
+        usage,
         error: null,
       });
 
-      return { text, toolCalls, finishReason };
+      return { text, toolCalls, finishReason, usage };
     }
 
     // Unreachable: the loop either returns or throws on every path.

@@ -45,6 +45,22 @@ export interface ProviderReply {
   toolCalls: ProviderToolCall[];
   /** The provider's own stop reason (e.g. "stop", "tool_calls"), or null. */
   finishReason: string | null;
+  /**
+   * Token counts the provider reported for THIS call (null when it
+   * sent none). P0-4: the turn loop reconciles the budget
+   * reservation against `totalTokens` in a finally block (0 when
+   * absent). Same shape as `UsageTokenCounts` in usage-logging.ts;
+   * kept as its own type here so the provider boundary does not
+   * import the logging module.
+   */
+  usage?: ProviderUsageCounts | null;
+}
+
+/** Token counts for one provider call: null per field when the provider gave no usable value. */
+export interface ProviderUsageCounts {
+  inputTokens: number | null;
+  outputTokens: number | null;
+  totalTokens: number | null;
 }
 
 /** One executed tool outcome, fed back to the model. */

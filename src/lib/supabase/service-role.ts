@@ -6,10 +6,12 @@
  * bypasses Row-Level Security entirely: anyone who holds it can
  * read and write every row in the database. It lives only in the
  * server environment (`SUPABASE_SERVICE_ROLE_KEY`, never
- * `NEXT_PUBLIC_*`), and it is used for exactly one purpose:
+ * `NEXT_PUBLIC_*`), and it is used for exactly two purposes:
  * server-side AI usage logging (`ai_provider_usage` inserts from
- * src/lib/ai/usage-logging.ts). That is the documented, real use
- * for the key — it was previously set in Vercel but unused, which
+ * src/lib/ai/usage-logging.ts) and server-side AI budget
+ * protection (the migration-0010 reserve/reconcile RPCs from
+ * src/lib/ai/budget.ts). Those are the documented, real uses for
+ * the key — it was previously set in Vercel but unused, which
  * was the audit's open P0-11 question; this module resolves it.
  *
  * The client is built with no session persistence and no token

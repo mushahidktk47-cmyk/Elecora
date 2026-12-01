@@ -356,6 +356,9 @@ export function createGeminiSession(
           args: call.args,
         })),
         finishReason: null,
+        // The usage rides on the reply so the turn loop can
+        // reconcile the P0-4 budget reservation against it.
+        usage: reply.usage ?? null,
       };
     },
     appendToolResults(_reply: ProviderReply, outcomes: ToolOutcome[]): void {

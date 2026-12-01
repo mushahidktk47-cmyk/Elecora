@@ -42,6 +42,7 @@
 
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { createServiceRoleClient } from "@/lib/supabase/service-role";
+import type { BudgetController } from "./budget";
 import type { CopilotProviderId } from "./providers/types";
 
 /** Status of one provider call, as stored in the usage table. */
@@ -97,6 +98,18 @@ export interface UsageLoggingContext {
   userId: string;
   turnId: string;
   environment: UsageEnvironment;
+  /**
+   * AI budget protection (P0-4). When given, the Groq session
+   * reserves a budget hold before each RETRY attempt (attempt 2+)
+   * and reconciles it with that attempt's own usage, at the same
+   * site where the attempt is logged — so retries reserve
+   * separately, like the usage rows do. Attempt 1 is reserved and
+   * reconciled by the turn-loop guard (src/lib/ai/turn.ts), never
+   * by the session. Gemini has no retry loop, so it never uses
+   * this. Optional, so existing callers and tests that build
+   * sessions without a budget keep working unchanged.
+   */
+  budget?: BudgetController;
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
