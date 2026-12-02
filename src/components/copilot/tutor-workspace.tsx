@@ -26,6 +26,8 @@ import {
 } from "@/lib/copilot/conversations";
 import { saveResponseAsNote } from "@/lib/copilot/notes";
 import { resolveModeToSend } from "@/lib/copilot/mode-lock";
+import { questionAtSendTime } from "@/lib/copilot/composer";
+import { ChatMessageContent } from "@/components/copilot/chat-message-content";
 import { cn } from "@/lib/utils";
 
 interface ChatMessage {
@@ -135,8 +137,20 @@ export function TutorWorkspace({
 
   async function startNewConversation() {
     setError(null);
+    // P4 — clear the box BEFORE the server round-trip, never
+    // after it. The old code cleared it after `await
+    // createConversation(...)` returned, so a character typed
+    // during the wait ("T" of "Two...") was wiped by the late
+    // setInput("") — the first-character-drop bug. Text typed
+    // while the new conversation is being created is now kept.
+    // The draft in the box at click time is saved so a failed
+    // creation can give it back instead of losing it.
+    const draft = inputRef.current?.value ?? input;
+    setInput("");
     const result = await createConversation(mode);
     if (!result.success || !result.conversationId) {
+      const typedDuringWait = inputRef.current?.value ?? "";
+      setInput(draft + typedDuringWait);
       setError(result.error ?? "Could not start a conversation.");
       return;
     }
@@ -149,12 +163,14 @@ export function TutorWorkspace({
     setConversations((prev) => [summary, ...prev]);
     setSelectedId(summary.id);
     setMessages([]);
-    setInput("");
     inputRef.current?.focus();
   }
 
   async function sendMessage() {
-    const question = input.trim();
+    // P4 — read the box's live text at send time, not the React
+    // state snapshot: state can lag the box by one keystroke when
+    // the student types fast and hits Enter.
+    const question = questionAtSendTime(inputRef.current?.value, input);
     if (question === "" || sending) return;
     if (!connected) {
       setError("AI Copilot is not connected yet — add a Gemini API key to enable it.");
@@ -453,7 +469,14 @@ export function TutorWorkspace({
                             : "self-start bg-muted"
                         )}
                       >
-                        <p className="whitespace-pre-wrap break-words text-sm">{message.content}</p>
+                        {/* P1 — assistant replies render as Markdown + maths;
+                            user messages stay plain text so a student's own
+                            "$5" is never re-interpreted as maths. */}
+                        {message.role === "assistant" ? (
+                          <ChatMessageContent content={message.content} />
+                        ) : (
+                          <p className="whitespace-pre-wrap break-words text-sm">{message.content}</p>
+                        )}
                         {message.role === "assistant" && (
                           <div className="mt-1 flex flex-col gap-2">
                             {calcStatus.verified.map((calc) => (

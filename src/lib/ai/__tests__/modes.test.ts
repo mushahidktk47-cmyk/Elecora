@@ -33,6 +33,40 @@ describe("copilot modes", () => {
     }
   });
 
+  it("every system prompt carries the accuracy rules verbatim (P2 must not change them)", () => {
+    for (const mode of COPILOT_MODES) {
+      expect(mode.systemPrompt).toContain(
+        "Only a number that came back from the `calculate` tool is a verified result."
+      );
+      expect(mode.systemPrompt).toContain(
+        "Never present an estimate, a guess, or a rounded approximation as a verified or exact result."
+      );
+      expect(mode.systemPrompt).toContain("Accuracy rules (follow these in every reply):");
+    }
+  });
+
+  it("every system prompt carries the shared answer-style rules (P2)", () => {
+    for (const mode of COPILOT_MODES) {
+      expect(mode.systemPrompt).toContain("Answer style (how to write, not what to say):");
+      expect(mode.systemPrompt).toMatch(/plain, student-friendly English/);
+      expect(mode.systemPrompt).toMatch(/Show the formula first, then put the numbers in/);
+      expect(mode.systemPrompt).toMatch(/Explain every symbol and unit/);
+      expect(mode.systemPrompt).toMatch(/Skip unnecessary introductory paragraphs/);
+      expect(mode.systemPrompt).toMatch(/Start with the answer when the question is straightforward/);
+      expect(mode.systemPrompt).toMatch(/Use a table only when it genuinely makes something clearer/);
+      expect(mode.systemPrompt).toMatch(/never trade correctness for brevity/);
+    }
+  });
+
+  it("every system prompt forbids inventing URLs and requires tool-returned links only (P3)", () => {
+    for (const mode of COPILOT_MODES) {
+      expect(mode.systemPrompt).toContain("Links (never invent one):");
+      expect(mode.systemPrompt).toMatch(/Never write a URL yourself/);
+      expect(mode.systemPrompt).toMatch(/Only use a link exactly as a tool returned it/);
+      expect(mode.systemPrompt).toMatch(/Never write a link to elecora\.com/);
+    }
+  });
+
   it("getCopilotMode returns undefined for an unknown id", () => {
     expect(getCopilotMode("cheat-mode")).toBeUndefined();
     expect(getCopilotMode("tutor")?.name).toBe("Tutor");

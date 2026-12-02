@@ -63,6 +63,7 @@ import {
   resolveUsageEnvironment,
   type UsageLoggingContext,
 } from "@/lib/ai/usage-logging";
+import { sanitizeMessageLinks } from "@/lib/ai/link-safety";
 import {
   ProviderError,
   ProviderTimeoutError,
@@ -434,11 +435,20 @@ export async function POST(request: Request): Promise<Response> {
       );
     }
 
+    // P3 — server-side link safety, AFTER the provider turn (so
+    // after the budget reserve/reconcile) and BEFORE the answer is
+    // stored or returned. Only the answer TEXT is rewritten; the
+    // stored tool calls are untouched, so the verified-calculation
+    // badges and the usage accounting are unaffected. A fabricated
+    // link never reaches the database or the UI, whatever the
+    // model wrote.
+    const safeText = sanitizeMessageLinks(finalText);
+
     // --- Persist the assistant message (never a fake one) ---
     const { error: assistantMessageError } = await supabase.from("ai_messages").insert({
       conversation_id: conversationRowId,
       role: "assistant",
-      content: finalText,
+      content: safeText,
       tool_calls: toolCalls.length > 0 ? toolCalls : null,
     });
     if (assistantMessageError) {
@@ -459,7 +469,7 @@ export async function POST(request: Request): Promise<Response> {
       ok: true,
       conversationId: conversationRowId,
       mode: copilotMode.id,
-      reply: finalText,
+      reply: safeText,
       toolCalls,
     });
   } catch {
