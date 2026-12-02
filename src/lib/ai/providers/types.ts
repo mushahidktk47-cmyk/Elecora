@@ -45,6 +45,22 @@ export interface ProviderReply {
   toolCalls: ProviderToolCall[];
   /** The provider's own stop reason (e.g. "stop", "tool_calls"), or null. */
   finishReason: string | null;
+  /**
+   * Token counts the provider reported for THIS call (null when it
+   * sent none). P0-4: the turn loop reconciles the budget
+   * reservation against `totalTokens` in a finally block (0 when
+   * absent). Same shape as `UsageTokenCounts` in usage-logging.ts;
+   * kept as its own type here so the provider boundary does not
+   * import the logging module.
+   */
+  usage?: ProviderUsageCounts | null;
+}
+
+/** Token counts for one provider call: null per field when the provider gave no usable value. */
+export interface ProviderUsageCounts {
+  inputTokens: number | null;
+  outputTokens: number | null;
+  totalTokens: number | null;
 }
 
 /** One executed tool outcome, fed back to the model. */
@@ -64,8 +80,14 @@ export interface ToolOutcome {
 export interface ProviderSession {
   provider: CopilotProviderId;
   model: string;
-  /** One provider call. `signal` aborts the call (per-call timeout / total deadline). */
-  complete(signal?: AbortSignal): Promise<ProviderReply>;
+  /**
+   * One provider call. `signal` aborts the call (per-call timeout /
+   * total deadline). `roundNo` is the 1-based tool-call round
+   * within the turn, supplied by the turn loop for usage
+   * accounting (P0-3) — sessions that log their calls record it
+   * on every row; it defaults to 1 when a caller does not pass it.
+   */
+  complete(signal?: AbortSignal, roundNo?: number): Promise<ProviderReply>;
   /**
    * Append the model's own tool-call reply and the executed
    * results to the conversation, exactly as the provider's

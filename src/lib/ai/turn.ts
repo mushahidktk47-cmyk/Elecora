@@ -44,9 +44,28 @@
  * On a provider error the original error is rethrown with the
  * sanitized diagnostics attached as `error.diagnostics`, so the
  * route can log what happened without leaking user content.
+ *
+ * Budget guard (P0-4): when `options.budget` is given, every
+ * `complete()` call is wrapped in a reserve/reconcile pair. The
+ * turn loop reserves (round_no, attempt_no = 1) BEFORE the call
+ * and reconciles in a finally block with the reply's usage
+ * `totalTokens` (0 when the call failed or the provider sent no
+ * usage), so a failed or timed-out attempt still releases its
+ * hold. A denied reserve throws BudgetDeniedError and NO provider
+ * call is made — fail-closed, always. Retries INSIDE a session
+ * (Groq's 429/5xx retry loop) hold their own reservations
+ * (attempt 2+), reserved by the session itself through the budget
+ * controller in its logging context — the turn loop only ever
+ * owns attempt 1 of each round. The option is optional so tests
+ * and non-Copilot callers keep working; the route ALWAYS passes
+ * the real env-based controller, and a missing guard in the route
+ * would be a wiring bug, pinned by the route-wiring test.
  */
 
 import { executeToolCall } from "./tools";
+import {
+  type BudgetGuardContext,
+} from "./budget";
 import {
   MAX_TOOL_ROUNDS,
   PROVIDER_CALL_TIMEOUT_MS,
@@ -93,16 +112,19 @@ function buildDiagnostics(
  * Run one Copilot turn against a provider session. `signal` (when
  * given) aborts the whole turn, e.g. when the HTTP request is
  * cancelled; the internal deadline applies regardless.
+ * `options.budget` (when given) guards every provider call with
+ * the P0-4 budget reserve/reconcile pair — see the module header.
  */
 export async function runProviderTurn(
   session: ProviderSession,
-  options?: { signal?: AbortSignal }
+  options?: { signal?: AbortSignal; budget?: BudgetGuardContext }
 ): Promise<TurnResult> {
   const startedAt = Date.now();
   const deadline = AbortSignal.timeout(PROVIDER_PHASE_DEADLINE_MS);
   const deadlineSignal = options?.signal
     ? AbortSignal.any([options.signal, deadline])
     : deadline;
+  const budget = options?.budget;
 
   const toolCalls: StoredToolCall[] = [];
   let text = "";
@@ -121,7 +143,51 @@ export async function runProviderTurn(
       const perCall = AbortSignal.timeout(PROVIDER_CALL_TIMEOUT_MS);
       const signal = AbortSignal.any([deadlineSignal, perCall]);
 
-      const reply = await session.complete(signal);
+      // P0-4 budget guard: reserve BEFORE the provider is called.
+      // A denial throws BudgetDeniedError here, so no provider
+      // call is made at all. The reservation is reconciled in the
+      // finally below — with the reply's actual totalTokens, or 0
+      // when the call failed — so the hold is always released.
+      // This is attempt 1 of the round; a session's own retries
+      // (attempt 2+) reserve separately inside the session.
+      let reserved = false;
+      if (budget) {
+        await budget.controller.reserve({
+          userId: budget.userId,
+          turnId: budget.turnId,
+          provider: session.provider,
+          model: session.model,
+          environment: budget.environment,
+          roundNo: round + 1,
+          attemptNo: 1,
+        });
+        reserved = true;
+      }
+
+      // The round number (1-based) goes to the session so usage
+      // accounting (P0-3) can record which round each provider
+      // call belongs to.
+      let reply: Awaited<ReturnType<typeof session.complete>> | undefined;
+      try {
+        reply = await session.complete(signal, round + 1);
+      } finally {
+        if (budget && reserved) {
+          const actualTokens =
+            reply?.usage && typeof reply.usage.totalTokens === "number"
+              ? reply.usage.totalTokens
+              : 0;
+          // Reconcile never throws (the controller logs and
+          // returns { ok: false } on failure), so this cannot mask
+          // a provider error or break the turn.
+          await budget.controller.reconcile({
+            turnId: budget.turnId,
+            provider: session.provider,
+            roundNo: round + 1,
+            attemptNo: 1,
+            actualTokens,
+          });
+        }
+      }
       rounds += 1;
       lastFinishReason = reply.finishReason;
 

@@ -27,6 +27,19 @@
  * If migration 0004_stage2_workspace.sql has not been applied yet,
  * the database calls fail and the route returns a clear 503
  * (`storage_unavailable`) instead of crashing.
+ *
+ * Budget protection (P0-4): the provider phase is guarded by a
+ * daily token/request budget (src/lib/ai/budget.ts). The route
+ * builds ONE env-based budget controller, passes it to the turn
+ * loop (which reserves before every provider call and reconciles
+ * in a finally block) and into the session's logging context (so
+ * Groq retries reserve separately). A denied reserve throws
+ * BudgetDeniedError, caught below BEFORE generic provider-error
+ * mapping, and returned as 429 `budget_exceeded` with NO provider
+ * call made. Until migration 0010 is applied the reserve RPC is
+ * missing, so the controller fails closed and every Copilot
+ * request is refused this way — that is the guarantee working,
+ * not a bug.
  */
 
 import { createClient } from "@/lib/supabase/server";
@@ -40,6 +53,16 @@ import {
   resolveProviderId,
 } from "@/lib/ai/providers";
 import { runProviderTurn, type TurnError } from "@/lib/ai/turn";
+import {
+  BUDGET_REFUSAL_MESSAGE,
+  BudgetDeniedError,
+  createBudgetController,
+} from "@/lib/ai/budget";
+import {
+  createSupabaseUsageLogger,
+  resolveUsageEnvironment,
+  type UsageLoggingContext,
+} from "@/lib/ai/usage-logging";
 import {
   ProviderError,
   ProviderTimeoutError,
@@ -286,7 +309,36 @@ export async function POST(request: Request): Promise<Response> {
     // stored call keeps its success/failure status (`ok` and
     // `error`) alongside the result — the UI badge is driven by
     // this stored status, never by the model's words (P1+P5).
-    const session = createProviderSession(copilotMode.systemPrompt, history, trimmedMessage);
+    //
+    // Usage accounting (P0-3): one turn_id per Copilot request,
+    // shared by every provider call in the turn (all rounds and
+    // retries). The logger writes with the SERVICE-ROLE client
+    // (never this request's user-JWT client), so no signed-in user
+    // can insert usage rows directly; until migration 0008 is
+    // applied those inserts fail and the logger swallows the
+    // failure, so the Copilot keeps working unlogged.
+    const turnId = crypto.randomUUID();
+    const environment = resolveUsageEnvironment();
+    // Budget protection (P0-4): one controller for the whole turn,
+    // built with no argument so it uses the service-role client
+    // (never this request's user-JWT client). It goes to the turn
+    // loop (reserve before every provider call) and into the
+    // session's logging context (so Groq retries reserve
+    // separately). See src/lib/ai/budget.ts.
+    const budgetController = createBudgetController();
+    const usageLogging: UsageLoggingContext = {
+      logger: createSupabaseUsageLogger(),
+      userId,
+      turnId,
+      environment,
+      budget: budgetController,
+    };
+    const session = createProviderSession(
+      copilotMode.systemPrompt,
+      history,
+      trimmedMessage,
+      usageLogging
+    );
     let finalText: string;
     let toolCalls: {
       name: string;
@@ -296,11 +348,24 @@ export async function POST(request: Request): Promise<Response> {
       error?: string;
     }[];
     try {
-      const turn = await runProviderTurn(session);
+      const turn = await runProviderTurn(session, {
+        budget: { controller: budgetController, userId, turnId, environment },
+      });
       finalText = turn.text;
       toolCalls = turn.toolCalls;
       logDiagnostics(turn.diagnostics);
     } catch (error) {
+      // Budget denial comes FIRST, before generic provider-error
+      // mapping: it is not a provider failure, no provider call
+      // was made, and the user gets the honest refusal (429
+      // `budget_exceeded`), never a "provider unreachable" lie.
+      if (error instanceof BudgetDeniedError) {
+        console.error(`Copilot budget denied: ${error.reason}.`);
+        return Response.json(
+          { ok: false, error: "budget_exceeded", message: BUDGET_REFUSAL_MESSAGE },
+          { status: 429 }
+        );
+      }
       // Log the provider's own status server-side (Vercel logs) so
       // the real cause is visible there, plus the sanitized
       // diagnostics (provider, model, duration, status, finish
