@@ -29,7 +29,7 @@ import remarkGfm from "remark-gfm";
 import remarkMath from "remark-math";
 import rehypeKatex from "rehype-katex";
 import { classifyLink } from "@/lib/ai/link-safety";
-import { transformOutsideCode } from "@/lib/text/code-spans";
+import { transformOutsideCodeSegments } from "@/lib/text/code-spans";
 import { cn } from "@/lib/utils";
 
 /**
@@ -40,11 +40,18 @@ import { cn } from "@/lib/utils";
  * untouched. A `\[n\]` that is not maths (for example a reference
  * marker) would be converted too — the model does not write those,
  * and the trade-off is documented, not hidden.
+ *
+ * The conversion is segment-based, not line-based: the model
+ * writes display maths as \[ on its own line, the formula on the
+ * next line, and \] on its own line, and a per-line transform
+ * never sees both delimiters at once (proven live 3 Dec 2026 —
+ * two display formulas showed as raw LaTeX for exactly this
+ * reason). Single-line forms still convert as before.
  */
 export function normalizeMathDelimiters(content: string): string {
   // [\s\S] instead of the /s flag: the project's tsconfig targets
   // below ES2018, where /s is a type error.
-  return transformOutsideCode(content, (text) =>
+  return transformOutsideCodeSegments(content, (text) =>
     text
       .replace(/\\\[([\s\S]+?)\\\]/g, (_match, body: string) => `$$${body}$$`)
       .replace(/\\\(([\s\S]+?)\\\)/g, (_match, body: string) => `$${body}$`)

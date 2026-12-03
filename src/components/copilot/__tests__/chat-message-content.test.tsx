@@ -26,6 +26,55 @@ describe("normalizeMathDelimiters", () => {
     expect(normalizeMathDelimiters(fenced)).toBe(fenced);
     expect(normalizeMathDelimiters("see `\\[x\\]` here")).toBe("see `\\[x\\]` here");
   });
+
+  it("converts multi-line \\[...\\] blocks: delimiters on their own lines", () => {
+    // Regression: the model writes display maths as \[ on its own
+    // line, the formula on the next line, and \] on its own line.
+    // A per-line transform never sees both delimiters at once, so
+    // these showed as raw LaTeX live on 3 Dec 2026.
+    const input = ["The core formula is", "\\[", "V = I \\times R", "\\]"].join("\n");
+    const expected = ["The core formula is", "$$", "V = I \\times R", "$$"].join("\n");
+    expect(normalizeMathDelimiters(input)).toBe(expected);
+  });
+
+  it("converts multi-line \\(...\\) blocks", () => {
+    const input = ["where", "\\(", "R = \\frac{V}{I}", "\\)", "is resistance"].join("\n");
+    const expected = ["where", "$", "R = \\frac{V}{I}", "$", "is resistance"].join("\n");
+    expect(normalizeMathDelimiters(input)).toBe(expected);
+  });
+
+  it("converts both display blocks of the real 3 Dec 2026 answer, and leaves its inline maths alone", () => {
+    // Verbatim shapes from the stored message (ai_messages, test
+    // account, 2026-12-03 02:05:50 UTC). Both display blocks
+    // rendered as raw LaTeX live; the inline forms already worked.
+    const input = [
+      "The core formula is",
+      "",
+      "\\[",
+      "V = I \\times R",
+      "\\]",
+      "",
+      "* **To find resistance:** \\( R = \\dfrac{V}{I} \\)",
+      "",
+      "\\[",
+      "R = \\frac{V}{I} = \\frac{5\\ \\text{V}}{2\\ \\text{A}} = 2.5\\ \\Omega",
+      "\\]",
+      "",
+      "> **Result:** \\(R = 2.5\\ \\Omega\\) (calculator: *Ohm's Law*)",
+    ].join("\n");
+    const out = normalizeMathDelimiters(input);
+    expect(out).toContain("$$\nV = I \\times R\n$$");
+    expect(out).toContain("$$\nR = \\frac{V}{I} = \\frac{5\\ \\text{V}}{2\\ \\text{A}} = 2.5\\ \\Omega\n$$");
+    expect(out).not.toContain("\\[");
+    expect(out).not.toContain("\\]");
+    expect(out).toContain("$ R = \\dfrac{V}{I} $");
+    expect(out).toContain("$R = 2.5\\ \\Omega$");
+  });
+
+  it("leaves a multi-line display block inside a fenced block untouched", () => {
+    const fenced = ["```", "\\[", "R = 1", "\\]", "```"].join("\n");
+    expect(normalizeMathDelimiters(fenced)).toBe(fenced);
+  });
 });
 
 describe("ChatMessageContent rendering", () => {
@@ -39,6 +88,15 @@ describe("ChatMessageContent rendering", () => {
     expect(html).toContain("<ol");
     expect(html).toContain("<ul");
     expect(html).toContain("Write the formula.");
+  });
+
+  it("renders multi-line display maths with KaTeX", () => {
+    // The exact shape the model writes live: \[ on its own line.
+    // Check for the KaTeX display element, not the word "katex"
+    // (the wrapper's own class names mention it for styling).
+    const html = render(["The core formula is", "\\[", "V = I \\times R", "\\]"].join("\n"));
+    expect(html).toContain('class="katex-display"');
+    expect(html).not.toContain("\\[");
   });
 
   it("renders inline and block maths with KaTeX, in all four delimiter forms", () => {
