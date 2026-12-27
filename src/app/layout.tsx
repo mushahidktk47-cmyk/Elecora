@@ -1,6 +1,7 @@
 import type { Metadata } from "next";
 import { Geist, Geist_Mono } from "next/font/google";
 import { ThemeProvider } from "@/components/shared/theme-provider";
+import { isCopilotEnabled } from "@/lib/ai/feature-flag";
 import "./globals.css";
 
 const geistSans = Geist({
@@ -15,7 +16,11 @@ const geistMono = Geist_Mono({
 
 export const metadata: Metadata = {
   title: "Elecora",
-  description: "AI-powered electrical engineering platform for students and engineers.",
+  // No AI claim while the Copilot feature flag is off
+  // (src/lib/ai/feature-flag.ts).
+  description: isCopilotEnabled()
+    ? "AI-powered electrical engineering platform for students and engineers."
+    : "Electrical engineering calculators and lessons for students and engineers.",
 };
 
 export default function RootLayout({

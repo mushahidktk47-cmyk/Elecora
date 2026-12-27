@@ -1,5 +1,6 @@
-import { redirect } from "next/navigation";
+import { notFound, redirect } from "next/navigation";
 import { createClient } from "@/lib/supabase/server";
+import { isCopilotEnabled } from "@/lib/ai/feature-flag";
 import { isCopilotConnected } from "@/lib/ai/providers";
 import { isCopilotModeId } from "@/lib/ai/prompts/modes";
 import { listConversations } from "@/lib/copilot/conversations";
@@ -21,6 +22,13 @@ export default async function TutorPage({
 }: {
   searchParams: Promise<{ [key: string]: string | string[] | undefined }>;
 }) {
+  // Feature flag (27 Dec 2026): while the AI Copilot is disabled
+  // this page does not exist — an honest 404, even for direct or
+  // bookmarked links. See src/lib/ai/feature-flag.ts.
+  if (!isCopilotEnabled()) {
+    notFound();
+  }
+
   const supabase = await createClient();
   const { data: claims } = await supabase.auth.getClaims();
 

@@ -4,6 +4,7 @@ import { listSavedCalculations } from "@/lib/workspace/actions";
 import { listVerifiedBlocks } from "@/lib/workspace/blocks";
 import { getCalculatorBySlug, calculatorRegistry } from "@/calculations/registry";
 import { platformModules } from "@/lib/platform/modules";
+import { isCopilotEnabled } from "@/lib/ai/feature-flag";
 import { UniversalSearch } from "@/components/dashboard/universal-search";
 import { CalculatorPreviewCard } from "@/components/marketing/calculator-preview-card";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
@@ -32,6 +33,13 @@ export default async function DashboardPage() {
   const blocks = isSignedIn ? await listVerifiedBlocks() : [];
   const recentCalculations = calculations.slice(0, 5);
   const recentBlocks = blocks.slice(0, 5);
+
+  // While the AI Copilot feature flag is off, its module card is not
+  // shown at all (the registry entry itself is unchanged, so
+  // re-enabling restores it). See src/lib/ai/feature-flag.ts.
+  const visibleModules = platformModules.filter(
+    (platformModule) => isCopilotEnabled() || platformModule.slug !== "ai-copilot"
+  );
 
   return (
     <div className="mx-auto flex max-w-5xl flex-col gap-10 px-4 py-12 sm:px-6 lg:px-8">
@@ -237,12 +245,12 @@ export default async function DashboardPage() {
       <section className="flex flex-col gap-4">
         <h2 className="text-lg font-semibold tracking-tight">Platform modules</h2>
         <p className="-mt-2 text-sm text-muted-foreground">
-          Elecora is growing into ten connected modules.{" "}
-          {platformModules.filter((m) => m.status === "live").length} are live today; the rest
+          Elecora is growing into {visibleModules.length} connected modules.{" "}
+          {visibleModules.filter((m) => m.status === "live").length} are live today; the rest
           are planned and shown honestly as such — no dead links.
         </p>
         <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3">
-          {platformModules.map((platformModule) => {
+          {visibleModules.map((platformModule) => {
             const card = (
               <Card
                 className={cn(
