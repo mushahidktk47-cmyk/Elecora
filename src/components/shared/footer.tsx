@@ -1,6 +1,7 @@
 import Link from "next/link";
 import { Zap } from "lucide-react";
 import { Container } from "@/components/marketing/container";
+import { isCopilotEnabled } from "@/lib/ai/feature-flag";
 
 /**
  * Company/Legal columns intentionally render as plain (non-clickable)
@@ -9,11 +10,10 @@ import { Container } from "@/components/marketing/container";
  * inventing legal text, would be misleading — these become real links
  * once that content actually exists.
  */
-const productLinks = [
+const baseProductLinks = [
   { label: "Calculators", href: "/calculators" },
   { label: "Learn", href: "/learn" },
   { label: "Quizzes", href: "/quizzes" },
-  { label: "AI Tutor", href: "/tutor" },
 ];
 
 const companyItems = ["About", "Contact"];
@@ -21,6 +21,12 @@ const resourceItems = ["Documentation", "FAQ", "Blog"];
 const legalItems = ["Privacy Policy", "Terms of Service"];
 
 export function Footer() {
+  // The AI Tutor link exists only while the Copilot feature flag is
+  // on (src/lib/ai/feature-flag.ts).
+  const productLinks = isCopilotEnabled()
+    ? [...baseProductLinks, { label: "AI Tutor", href: "/tutor" }]
+    : baseProductLinks;
+
   return (
     <footer className="border-t border-border">
       <Container className="grid grid-cols-2 gap-8 py-12 sm:grid-cols-5">

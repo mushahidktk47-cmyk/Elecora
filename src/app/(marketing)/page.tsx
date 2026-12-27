@@ -2,6 +2,8 @@ import { Hero } from "@/components/marketing/hero";
 import { PopularCalculators } from "@/components/marketing/popular-calculators";
 import { LearnPreview } from "@/components/marketing/learn-preview";
 import { AiTutorCta } from "@/components/marketing/ai-tutor-cta";
+import { LearnCta } from "@/components/marketing/learn-cta";
+import { isCopilotEnabled } from "@/lib/ai/feature-flag";
 
 /**
  * Real Elecora homepage (Phase 3). Navbar/Footer come from the
@@ -19,7 +21,10 @@ export default function HomePage() {
       <Hero />
       <PopularCalculators />
       <LearnPreview />
-      <AiTutorCta />
+      {/* While the AI Copilot feature flag is off, the AI section is
+          replaced by a Learn call-to-action — the homepage never
+          promises a hidden feature. See src/lib/ai/feature-flag.ts. */}
+      {isCopilotEnabled() ? <AiTutorCta /> : <LearnCta />}
     </>
   );
 }

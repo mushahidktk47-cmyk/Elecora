@@ -43,6 +43,7 @@
  */
 
 import { createClient } from "@/lib/supabase/server";
+import { isCopilotEnabled } from "@/lib/ai/feature-flag";
 import { getCopilotMode, isCopilotModeId } from "@/lib/ai/prompts/modes";
 import { modeMismatchMessage } from "@/lib/copilot/mode-lock";
 import { checkCopilotRateLimitWithFallback } from "@/lib/ai/rate-limit";
@@ -153,6 +154,17 @@ function logDiagnostics(diagnostics: ProviderDiagnostics): void {
 }
 
 export async function POST(request: Request): Promise<Response> {
+  // Feature flag (27 Dec 2026): while the AI Copilot is disabled the
+  // route does not exist — 404 before auth, body parsing, any
+  // database write or provider call, so a disabled Copilot costs
+  // nothing. See src/lib/ai/feature-flag.ts.
+  if (!isCopilotEnabled()) {
+    return Response.json(
+      { ok: false, error: "not_found", message: "Not found." },
+      { status: 404 }
+    );
+  }
+
   try {
     let body: unknown;
     try {

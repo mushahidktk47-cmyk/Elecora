@@ -10,6 +10,7 @@ import { Badge } from "@/components/ui/badge";
 import { buttonVariants } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
 import { MarkCompleteButton, LessonFavoriteButton } from "@/components/learn/lesson-actions";
+import { isCopilotEnabled } from "@/lib/ai/feature-flag";
 
 export function generateStaticParams() {
   return learnTopics.map((topic) => ({ slug: topic.slug }));
@@ -178,12 +179,16 @@ export default async function LearnTopicPage({
         <div className="flex flex-wrap items-center gap-2">
           <MarkCompleteButton lessonSlug={topic.slug} initialCompleted={isCompleted} />
           <LessonFavoriteButton lessonSlug={topic.slug} initialFavorited={isFavorited} />
-          <Link
-            href={`/tutor?mode=tutor&q=${encodeURIComponent(`Explain ${topic.title} to me`)}`}
-            className={cn(buttonVariants({ variant: "outline", size: "sm" }))}
-          >
-            Ask Copilot about this lesson
-          </Link>
+          {/* Hidden while the AI Copilot feature flag is off
+              (src/lib/ai/feature-flag.ts). */}
+          {isCopilotEnabled() ? (
+            <Link
+              href={`/tutor?mode=tutor&q=${encodeURIComponent(`Explain ${topic.title} to me`)}`}
+              className={cn(buttonVariants({ variant: "outline", size: "sm" }))}
+            >
+              Ask Copilot about this lesson
+            </Link>
+          ) : null}
           <Link
             href={`/learn/${topic.slug}/practice`}
             className={cn(buttonVariants({ variant: "outline", size: "sm" }))}

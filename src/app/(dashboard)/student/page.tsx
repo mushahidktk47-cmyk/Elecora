@@ -9,6 +9,7 @@ import {
 } from "@/lib/student/actions";
 import { listNotes, listCompletedLessons } from "@/lib/workspace/personal";
 import { learnTopics } from "@/content/learn/topics";
+import { isCopilotEnabled } from "@/lib/ai/feature-flag";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { buttonVariants } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
@@ -105,8 +106,9 @@ export default async function StudentPage() {
       <section className="flex flex-col gap-1">
         <h1 className="text-2xl font-semibold tracking-tight">Student Hub</h1>
         <p className="text-muted-foreground">
-          Your courses, assignments, study tasks and learning progress — connected to calculators,
-          lessons and the Copilot.
+          {isCopilotEnabled()
+            ? "Your courses, assignments, study tasks and learning progress — connected to calculators, lessons and the Copilot."
+            : "Your courses, assignments, study tasks and learning progress — connected to calculators and lessons."}
         </p>
       </section>
 
@@ -393,9 +395,13 @@ export default async function StudentPage() {
             <Link href="/learn" className="text-sm font-medium text-primary hover:underline">
               Lessons →
             </Link>
-            <Link href="/tutor" className="text-sm font-medium text-primary hover:underline">
-              AI Copilot →
-            </Link>
+            {/* Hidden while the AI Copilot feature flag is off
+                (src/lib/ai/feature-flag.ts). */}
+            {isCopilotEnabled() ? (
+              <Link href="/tutor" className="text-sm font-medium text-primary hover:underline">
+                AI Copilot →
+              </Link>
+            ) : null}
             <Link href="/workspace" className="text-sm font-medium text-primary hover:underline">
               My Workspace →
             </Link>

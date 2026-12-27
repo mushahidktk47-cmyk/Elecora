@@ -12,6 +12,7 @@ import {
 import type { CollectionItemType } from "@/lib/workspace/item-types";
 import { listCourses, listRecentPracticeAttempts } from "@/lib/student/actions";
 import { getCalculatorBySlug } from "@/calculations/registry";
+import { isCopilotEnabled } from "@/lib/ai/feature-flag";
 import { getLearnTopicBySlug, learnTopics } from "@/content/learn/topics";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
@@ -102,21 +103,27 @@ export default async function WorkspacePage({ searchParams }: WorkspacePageProps
 
   // Recent AI conversations (read directly; the Copilot owns the
   // write actions). A missing table means the migration has not been
-  // applied yet — show no conversations, not an error.
+  // applied yet — show no conversations, not an error. While the AI
+  // Copilot feature flag is off (src/lib/ai/feature-flag.ts) the
+  // query is skipped entirely: conversations stay safe in the
+  // database, just not shown or linked.
+  const copilotEnabled = isCopilotEnabled();
   let conversations: { id: string; title: string; mode: string; updatedAt: string }[] = [];
   try {
-    const { data, error } = await supabase
-      .from("ai_conversations")
-      .select("id, title, mode, updated_at")
-      .order("updated_at", { ascending: false })
-      .limit(5);
-    if (!error && data) {
-      conversations = data.map((row) => ({
-        id: row.id as string,
-        title: row.title as string,
-        mode: row.mode as string,
-        updatedAt: row.updated_at as string,
-      }));
+    if (copilotEnabled) {
+      const { data, error } = await supabase
+        .from("ai_conversations")
+        .select("id, title, mode, updated_at")
+        .order("updated_at", { ascending: false })
+        .limit(5);
+      if (!error && data) {
+        conversations = data.map((row) => ({
+          id: row.id as string,
+          title: row.title as string,
+          mode: row.mode as string,
+          updatedAt: row.updated_at as string,
+        }));
+      }
     }
   } catch {
     conversations = [];
@@ -343,7 +350,9 @@ export default async function WorkspacePage({ searchParams }: WorkspacePageProps
             <CardContent className="p-6 text-sm text-muted-foreground">
               {query !== ""
                 ? "No notes match your search."
-                : "No notes yet. Write one above — notes can link to a lesson or a course, and the Copilot can save its answers here too."}
+                : copilotEnabled
+                  ? "No notes yet. Write one above — notes can link to a lesson or a course, and the Copilot can save its answers here too."
+                  : "No notes yet. Write one above — notes can link to a lesson or a course."}
             </CardContent>
           </Card>
         ) : (
@@ -436,7 +445,9 @@ export default async function WorkspacePage({ searchParams }: WorkspacePageProps
             <CardContent className="p-6 text-sm text-muted-foreground">
               {query !== ""
                 ? "No recent activity matches your search."
-                : "Nothing yet. Save a calculation, write a note, or ask the Copilot a question and it will show up here."}
+                : copilotEnabled
+                  ? "Nothing yet. Save a calculation, write a note, or ask the Copilot a question and it will show up here."
+                  : "Nothing yet. Save a calculation or write a note and it will show up here."}
             </CardContent>
           </Card>
         ) : (

@@ -7,13 +7,13 @@ import { Button } from "@/components/ui/button";
 import { ThemeToggle } from "@/components/shared/theme-toggle";
 import { AuthNav } from "@/components/shared/auth-nav";
 import { Container } from "@/components/marketing/container";
+import { isCopilotEnabled } from "@/lib/ai/feature-flag";
 
-const navLinks = [
+const baseNavLinks = [
   { label: "Calculators", href: "/calculators" },
   { label: "Verified Blocks", href: "/blocks" },
   { label: "Learn", href: "/learn" },
   { label: "Quizzes", href: "/quizzes" },
-  { label: "AI Tutor", href: "/tutor" },
 ];
 
 /**
@@ -24,6 +24,13 @@ const navLinks = [
  */
 export function Navbar({ isSignedIn }: { isSignedIn: boolean }) {
   const [mobileOpen, setMobileOpen] = useState(false);
+
+  // The AI Tutor link exists only while the Copilot feature flag is
+  // on (src/lib/ai/feature-flag.ts); while disabled, no nav surface
+  // promises a hidden feature.
+  const navLinks = isCopilotEnabled()
+    ? [...baseNavLinks, { label: "AI Tutor", href: "/tutor" }]
+    : baseNavLinks;
 
   // Dashboard, Workspace and Student Hub are signed-in views (they
   // show the user's own saved work), so they only appear in the nav
