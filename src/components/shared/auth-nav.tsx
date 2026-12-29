@@ -52,6 +52,13 @@ export function AuthNav({
         >
           My Calculations
         </Link>
+        <Link
+          href="/settings"
+          onClick={onNavigate}
+          className={cn(buttonVariants({ variant: "ghost", size: "sm" }))}
+        >
+          Settings
+        </Link>
         <form action={signOut}>
           <Button type="submit" variant="outline" size="sm">
             Sign out

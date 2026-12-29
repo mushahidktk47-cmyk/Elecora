@@ -1,16 +1,11 @@
 import { z } from "zod";
+import { requiredNumericField } from "./numeric-field";
 
 /**
  * Same format-only philosophy as Single-Phase Power: checks "is this a
  * real, finite number?" Domain rules live in
  * src/calculations/three-phase-power.ts, not here.
  */
-const requiredNumericField = z
-  .string()
-  .transform((val) => (val.trim() === "" ? undefined : Number(val)))
-  .refine((val): val is number => val !== undefined && Number.isFinite(val), {
-    message: "Enter a valid number.",
-  });
 
 export const realPowerFormSchema = z.object({
   mode: z.literal("real-power"),

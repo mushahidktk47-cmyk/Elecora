@@ -1,11 +1,5 @@
 import { z } from "zod";
-
-const requiredNumericField = z
-  .string()
-  .transform((val) => (val.trim() === "" ? undefined : Number(val)))
-  .refine((val): val is number => val !== undefined && Number.isFinite(val), {
-    message: "Enter a valid number.",
-  });
+import { requiredNumericField } from "./numeric-field";
 
 export const unitConverterFormSchema = z.object({
   quantity: z.enum([
