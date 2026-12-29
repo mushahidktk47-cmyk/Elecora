@@ -1,8 +1,10 @@
+import { Suspense } from "react";
 import { Hero } from "@/components/marketing/hero";
 import { PopularCalculators } from "@/components/marketing/popular-calculators";
 import { LearnPreview } from "@/components/marketing/learn-preview";
 import { AiTutorCta } from "@/components/marketing/ai-tutor-cta";
 import { LearnCta } from "@/components/marketing/learn-cta";
+import { AccountDeletedBanner } from "@/components/marketing/account-deleted-banner";
 import { isCopilotEnabled } from "@/lib/ai/feature-flag";
 
 /**
@@ -18,6 +20,11 @@ import { isCopilotEnabled } from "@/lib/ai/feature-flag";
 export default function HomePage() {
   return (
     <>
+      {/* Shown only after account deletion redirects here with
+          ?account_deleted=1 (P2, 29 Dec 2026). */}
+      <Suspense fallback={null}>
+        <AccountDeletedBanner />
+      </Suspense>
       <Hero />
       <PopularCalculators />
       <LearnPreview />

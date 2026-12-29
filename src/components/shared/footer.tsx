@@ -4,11 +4,11 @@ import { Container } from "@/components/marketing/container";
 import { isCopilotEnabled } from "@/lib/ai/feature-flag";
 
 /**
- * Company/Legal columns intentionally render as plain (non-clickable)
- * text rather than links to pages that don't exist yet (About, Privacy
- * Policy, Terms of Service). Linking to a page with no real content, or
- * inventing legal text, would be misleading — these become real links
- * once that content actually exists.
+ * Privacy Policy, Terms of Service and Contact became real pages
+ * in P2 (29 Dec 2026), so they are real links now. About,
+ * Documentation, FAQ and Blog still render as plain (non-clickable)
+ * text — linking to a page with no real content would be
+ * misleading; they become links only once that content exists.
  */
 const baseProductLinks = [
   { label: "Calculators", href: "/calculators" },
@@ -16,9 +16,13 @@ const baseProductLinks = [
   { label: "Quizzes", href: "/quizzes" },
 ];
 
-const companyItems = ["About", "Contact"];
+const companyLinks = [{ label: "Contact", href: "/contact" }];
+const companyItems = ["About"];
 const resourceItems = ["Documentation", "FAQ", "Blog"];
-const legalItems = ["Privacy Policy", "Terms of Service"];
+const legalLinks = [
+  { label: "Privacy Policy", href: "/privacy" },
+  { label: "Terms of Service", href: "/terms" },
+];
 
 export function Footer() {
   // The AI Tutor link exists only while the Copilot feature flag is
@@ -71,6 +75,16 @@ export function Footer() {
         <div className="flex flex-col gap-3">
           <h3 className="text-sm font-semibold">Company</h3>
           <ul className="flex flex-col gap-2">
+            {companyLinks.map((link) => (
+              <li key={link.href}>
+                <Link
+                  href={link.href}
+                  className="text-sm text-muted-foreground hover:text-foreground"
+                >
+                  {link.label}
+                </Link>
+              </li>
+            ))}
             {companyItems.map((item) => (
               <li key={item} className="text-sm text-muted-foreground/60">
                 {item}
@@ -82,9 +96,14 @@ export function Footer() {
         <div className="flex flex-col gap-3">
           <h3 className="text-sm font-semibold">Legal</h3>
           <ul className="flex flex-col gap-2">
-            {legalItems.map((item) => (
-              <li key={item} className="text-sm text-muted-foreground/60">
-                {item}
+            {legalLinks.map((link) => (
+              <li key={link.href}>
+                <Link
+                  href={link.href}
+                  className="text-sm text-muted-foreground hover:text-foreground"
+                >
+                  {link.label}
+                </Link>
               </li>
             ))}
           </ul>

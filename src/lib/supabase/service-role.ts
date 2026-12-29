@@ -6,11 +6,15 @@
  * bypasses Row-Level Security entirely: anyone who holds it can
  * read and write every row in the database. It lives only in the
  * server environment (`SUPABASE_SERVICE_ROLE_KEY`, never
- * `NEXT_PUBLIC_*`), and it is used for exactly two purposes:
+ * `NEXT_PUBLIC_*`), and it is used for exactly three purposes:
  * server-side AI usage logging (`ai_provider_usage` inserts from
- * src/lib/ai/usage-logging.ts) and server-side AI budget
+ * src/lib/ai/usage-logging.ts), server-side AI budget
  * protection (the migration-0010 reserve/reconcile RPCs from
- * src/lib/ai/budget.ts). Those are the documented, real uses for
+ * src/lib/ai/budget.ts), and self-serve account deletion
+ * (auth.admin.deleteUser() from
+ * src/app/(dashboard)/settings/actions.ts, after the server has
+ * verified the signed-in user's email confirmation and password).
+ * Those are the documented, real uses for
  * the key — it was previously set in Vercel but unused, which
  * was the audit's open P0-11 question; this module resolves it.
  *
