@@ -4,14 +4,16 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
  * Self-serve account deletion (P2, 29 Dec 2026): the server action
  * must reject signed-out requests, mismatched confirmation emails
  * and wrong passwords without deleting anything, and on the happy
- * path must delete Verified Blocks children-before-parents before
- * deleting the auth user. Supabase is fully mocked — no live calls.
+ * path must delete Verified Blocks children-before-parents (on the
+ * user's own client — service_role has no grant on that table)
+ * before deleting the auth user via the service-role client. Supabase is fully mocked — no live calls.
  */
 
 const state = vi.hoisted(() => ({
   claims: null as null | { sub: string; email: string },
   passwordOk: true,
   blocks: [] as { id: string; parent_block_id: string | null }[],
+  blocksError: false,
   deletedBlockIds: [] as string[],
   deleteUserCalls: [] as string[],
   signOutCalls: 0,
@@ -34,14 +36,12 @@ vi.mock("@/lib/supabase/server", () => ({
         return { error: null };
       },
     },
-  }),
-}));
-
-vi.mock("@/lib/supabase/service-role", () => ({
-  createServiceRoleClient: () => ({
     from: () => ({
       select: () => ({
-        eq: async () => ({ data: state.blocks, error: null }),
+        eq: async () =>
+          state.blocksError
+            ? { data: null, error: { code: "42501", message: "permission denied" } }
+            : { data: state.blocks, error: null },
       }),
       delete: () => ({
         eq: (column: string, value: string) => ({
@@ -52,6 +52,11 @@ vi.mock("@/lib/supabase/service-role", () => ({
         }),
       }),
     }),
+  }),
+}));
+
+vi.mock("@/lib/supabase/service-role", () => ({
+  createServiceRoleClient: () => ({
     auth: {
       admin: {
         deleteUser: async (userId: string) => {
@@ -82,6 +87,7 @@ beforeEach(() => {
   state.claims = { ...USER };
   state.passwordOk = true;
   state.blocks = [];
+  state.blocksError = false;
   state.deletedBlockIds = [];
   state.deleteUserCalls = [];
   state.signOutCalls = 0;
@@ -132,6 +138,13 @@ describe("deleteAccount server action", () => {
     expect(state.deleteUserCalls).toEqual([USER.sub]);
     expect(state.signOutCalls).toBe(1);
     expect(state.redirectCalls).toEqual(["/?account_deleted=1"]);
+  });
+
+  it("does not delete the auth user if the blocks pre-delete fails", async () => {
+    state.blocksError = true;
+    const result = await deleteAccount(USER.email, "correct-password");
+    expect(result.success).toBe(false);
+    expect(state.deleteUserCalls).toEqual([]);
   });
 
   it("deletes the auth user even with no blocks", async () => {

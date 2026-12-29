@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { requiredNumericField } from "./numeric-field";
 
 /**
  * Same format-only philosophy as other calculators: checks "is this a
@@ -10,12 +11,6 @@ import { z } from "zod";
  * union below exists for registry type-consistency (matching the
  * SinglePhasePowerInput union), not because the UI calls it directly.
  */
-const requiredNumericField = z
-  .string()
-  .transform((val) => (val.trim() === "" ? undefined : Number(val)))
-  .refine((val): val is number => val !== undefined && Number.isFinite(val), {
-    message: "Enter a valid number.",
-  });
 
 export const realPowerFormSchema = z.object({
   mode: z.literal("real-power"),

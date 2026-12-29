@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { optionalNumericField as numericField } from "./numeric-field";
 
 /**
  * Format-level validation for a single numeric form field: converts the
@@ -10,12 +11,6 @@ import { z } from "zod";
  * live in the pure calculation function (src/calculations/ohms-law.ts),
  * since they're engineering rules, not input-format rules.
  */
-const numericField = z
-  .string()
-  .transform((val) => (val.trim() === "" ? undefined : Number(val)))
-  .refine((val) => val === undefined || Number.isFinite(val), {
-    message: "Enter a valid number.",
-  });
 
 export const ohmsLawFormSchema = z.object({
   voltage: numericField,

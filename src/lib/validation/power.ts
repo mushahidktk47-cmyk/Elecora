@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { optionalNumericField as numericField } from "./numeric-field";
 
 /**
  * Same format-level validation pattern as src/lib/validation/ohms-law.ts:
@@ -6,12 +7,6 @@ import { z } from "zod";
  * checks "is this a real, finite number?" Domain rules (negative/zero)
  * live in src/calculations/power.ts.
  */
-const numericField = z
-  .string()
-  .transform((val) => (val.trim() === "" ? undefined : Number(val)))
-  .refine((val) => val === undefined || Number.isFinite(val), {
-    message: "Enter a valid number.",
-  });
 
 export const powerFormSchema = z.object({
   voltage: numericField,

@@ -23,13 +23,20 @@ export interface DeleteAccountResult {
  *   Together these protect against accidental clicks and against
  *   someone using an unlocked session. The password is never logged
  *   or stored.
- * - Deletion itself uses the service-role client (see
- *   src/lib/supabase/service-role.ts): the user's Verified Blocks are
- *   deleted first, children before parents, because
+ * - Deletion itself: the user's Verified Blocks are deleted first,
+ *   children before parents, because
  *   verified_blocks.parent_block_id is ON DELETE RESTRICT and would
- *   otherwise block the cascade for chained blocks. Then
- *   auth.admin.deleteUser() removes the auth user and every other
- *   user table cascades from auth.users (migrations 0001–0011).
+ *   otherwise block the cascade for chained blocks. That pre-delete
+ *   runs on the user's OWN client (authenticated role has
+ *   select/delete grants on verified_blocks from migration 0003 and
+ *   own-row RLS policies from 0002) — deliberately NOT the
+ *   service-role client, which was never granted access to
+ *   verified_blocks, so the admin-client version failed with a
+ *   permission error on every deletion (found in the P2 proof,
+ *   29 Dec 2026). Only auth.admin.deleteUser() uses the
+ *   service-role client (see src/lib/supabase/service-role.ts); it
+ *   removes the auth user and every other user table cascades from
+ *   auth.users (migrations 0001–0011).
  * - Any failure before deleteUser() leaves the account untouched and
  *   returns an honest error — never a fake success. Deletion is
  *   permanent; there is no undo and no soft-delete state.
@@ -82,11 +89,17 @@ export async function deleteAccount(
 
   // Delete Verified Blocks first, children before parents, so the
   // parent_block_id RESTRICT constraint cannot block the cascade.
-  const { data: blocks, error: blocksError } = await admin
+  // Runs on the user's own client: authenticated has the grants and
+  // own-row policies for this table; service_role does not.
+  const { data: blocks, error: blocksError } = await supabase
     .from("verified_blocks")
     .select("id, parent_block_id")
     .eq("user_id", userId);
   if (blocksError) {
+    console.error("deleteAccount: verified_blocks select failed", {
+      code: blocksError.code,
+      message: blocksError.message,
+    });
     return {
       success: false,
       error: "Could not delete your account. Please try again or email support.",
@@ -94,12 +107,16 @@ export async function deleteAccount(
   }
 
   for (const blockId of orderBlocksForDeletion(blocks ?? [])) {
-    const { error: deleteBlockError } = await admin
+    const { error: deleteBlockError } = await supabase
       .from("verified_blocks")
       .delete()
       .eq("id", blockId)
       .eq("user_id", userId);
     if (deleteBlockError) {
+      console.error("deleteAccount: verified_blocks delete failed", {
+        code: deleteBlockError.code,
+        message: deleteBlockError.message,
+      });
       return {
         success: false,
         error: "Could not delete your account. Please try again or email support.",
@@ -109,6 +126,11 @@ export async function deleteAccount(
 
   const { error: deleteUserError } = await admin.auth.admin.deleteUser(userId);
   if (deleteUserError) {
+    console.error("deleteAccount: auth.admin.deleteUser failed", {
+      code: deleteUserError.code,
+      message: deleteUserError.message,
+      status: deleteUserError.status,
+    });
     return {
       success: false,
       error: "Could not delete your account. Please try again or email support.",

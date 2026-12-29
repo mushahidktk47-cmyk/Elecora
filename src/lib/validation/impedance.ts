@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { optionalNumericField, requiredNumericField } from "./numeric-field";
 
 /**
  * Format-only validation. Domain rules (R/L/C optional-with-asymmetric-
@@ -10,19 +11,6 @@ import { z } from "zod";
  * optional at the format layer — the pure function enforces which
  * combinations are actually valid.
  */
-const optionalNumericField = z
-  .string()
-  .transform((val) => (val.trim() === "" ? undefined : Number(val)))
-  .refine((val) => val === undefined || Number.isFinite(val), {
-    message: "Enter a valid number.",
-  });
-
-const requiredNumericField = z
-  .string()
-  .transform((val) => (val.trim() === "" ? undefined : Number(val)))
-  .refine((val): val is number => val !== undefined && Number.isFinite(val), {
-    message: "Enter a valid number.",
-  });
 
 export const seriesImpedanceFormSchema = z.object({
   mode: z.literal("series"),
