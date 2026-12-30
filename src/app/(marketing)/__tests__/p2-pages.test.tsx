@@ -72,8 +72,14 @@ describe("Footer P2 links", () => {
     expect(markup).toContain("Contact");
   });
 
-  it("keeps About as plain text, not a fake link", () => {
-    expect(markup).toContain("About");
+  it("lists no dead items for pages that do not exist", () => {
+    // Small polish (30 Dec 2026): About/Documentation/FAQ/Blog were
+    // removed from the footer entirely — a page joins the footer
+    // only when its content exists.
+    expect(markup).not.toContain("About");
+    expect(markup).not.toContain("Documentation");
+    expect(markup).not.toContain("FAQ");
+    expect(markup).not.toContain("Blog");
     expect(markup).not.toContain('href="/about"');
   });
 });

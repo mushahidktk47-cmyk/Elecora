@@ -5,6 +5,7 @@ import { ModeSelector } from "@/components/shared/mode-selector";
 import { FormulaDisplay } from "@/components/engineering/formula-display";
 import { CalculatorField } from "@/components/engineering/calculator-field";
 import { UnitLabel } from "@/components/engineering/unit-label";
+import { ResultEmptyState } from "@/components/engineering/result-card";
 import { Card, CardContent } from "@/components/ui/card";
 import { unitConverterFormSchema } from "@/lib/validation/unit-converter";
 import { useReportCalculation } from "./current-calculation-context";
@@ -90,7 +91,7 @@ export function UnitConverterCalculator() {
       </div>
 
       {value.trim() === "" ? (
-        <p className="text-sm text-muted-foreground">Enter a value to see conversions.</p>
+        <ResultEmptyState message="Enter a value to see conversions." />
       ) : result?.success ? (
         <Card>
           <CardContent className="grid grid-cols-2 gap-3 p-6 sm:grid-cols-4">

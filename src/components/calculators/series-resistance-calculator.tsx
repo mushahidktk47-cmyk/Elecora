@@ -5,7 +5,7 @@ import { Plus, X } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { FormulaDisplay } from "@/components/engineering/formula-display";
 import { CalculatorField } from "@/components/engineering/calculator-field";
-import { ResultCard } from "@/components/engineering/result-card";
+import { ResultCard, ResultEmptyState } from "@/components/engineering/result-card";
 import { WarningAlert } from "@/components/engineering/warning-alert";
 import { numericResistorField } from "@/lib/validation/series-resistance";
 import { calculateSeriesResistance } from "@/calculations/series-resistance";
@@ -107,9 +107,7 @@ export function SeriesResistanceCalculator() {
       </Button>
 
       {!allFilled ? (
-        <p className="text-sm text-muted-foreground">
-          Enter a value for every resistor to calculate the total.
-        </p>
+        <ResultEmptyState message="Enter a value for every resistor to calculate the total." />
       ) : result && !result.success ? (
         <WarningAlert message={result.message} />
       ) : result && result.success ? (

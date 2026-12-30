@@ -3,7 +3,7 @@
 import { useState } from "react";
 import { FormulaDisplay } from "@/components/engineering/formula-display";
 import { CalculatorField } from "@/components/engineering/calculator-field";
-import { ResultCard } from "@/components/engineering/result-card";
+import { ResultCard, ResultEmptyState } from "@/components/engineering/result-card";
 import { WarningAlert } from "@/components/engineering/warning-alert";
 import { ohmsLawFormSchema } from "@/lib/validation/ohms-law";
 import { calculateOhmsLaw } from "@/calculations/ohms-law";
@@ -76,9 +76,7 @@ export function OhmsLawCalculator() {
       </div>
 
       {filledCount < 2 ? (
-        <p className="text-sm text-muted-foreground">
-          Enter any two values to solve for the third.
-        </p>
+        <ResultEmptyState message="Enter any two values to solve for the third." />
       ) : filledCount > 2 ? (
         <WarningAlert message="Clear one field — provide exactly two values to solve for the third." />
       ) : result && !result.success ? (

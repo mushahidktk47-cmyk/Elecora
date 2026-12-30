@@ -3,7 +3,7 @@
 import { useState } from "react";
 import { FormulaDisplay } from "@/components/engineering/formula-display";
 import { CalculatorField } from "@/components/engineering/calculator-field";
-import { ResultCard } from "@/components/engineering/result-card";
+import { ResultCard, ResultEmptyState } from "@/components/engineering/result-card";
 import { WarningAlert } from "@/components/engineering/warning-alert";
 import { VoltageDividerDiagram } from "@/components/engineering/voltage-divider-diagram";
 import { voltageDividerFormSchema } from "@/lib/validation/voltage-divider";
@@ -88,9 +88,7 @@ export function VoltageDividerCalculator() {
       </div>
 
       {!allFilled ? (
-        <p className="text-sm text-muted-foreground">
-          Enter Vin, R1, and R2 to calculate Vout.
-        </p>
+        <ResultEmptyState message="Enter Vin, R1, and R2 to calculate Vout." />
       ) : result && !result.success ? (
         <WarningAlert message={result.message} />
       ) : result && result.success ? (

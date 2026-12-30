@@ -4,7 +4,7 @@ import { useState } from "react";
 import { ModeSelector } from "@/components/shared/mode-selector";
 import { FormulaDisplay } from "@/components/engineering/formula-display";
 import { CalculatorField } from "@/components/engineering/calculator-field";
-import { ResultCard } from "@/components/engineering/result-card";
+import { ResultCard, ResultEmptyState } from "@/components/engineering/result-card";
 import { WarningAlert } from "@/components/engineering/warning-alert";
 import { ThreePhaseDiagram } from "@/components/engineering/three-phase-diagram";
 import {
@@ -176,9 +176,9 @@ export function ThreePhasePowerCalculator() {
       )}
 
       {!allFilled ? (
-        <p className="text-sm text-muted-foreground">
-          Enter all fields above to calculate {activeModeInfo.label.toLowerCase()}.
-        </p>
+        <ResultEmptyState
+          message={`Enter all fields above to calculate ${activeModeInfo.label.toLowerCase()}.`}
+        />
       ) : result && !result.success ? (
         <WarningAlert message={result.message} />
       ) : result && result.success ? (
