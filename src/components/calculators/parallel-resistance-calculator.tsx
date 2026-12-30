@@ -5,7 +5,7 @@ import { Plus, X } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { FormulaDisplay } from "@/components/engineering/formula-display";
 import { CalculatorField } from "@/components/engineering/calculator-field";
-import { ResultCard } from "@/components/engineering/result-card";
+import { ResultCard, ResultEmptyState } from "@/components/engineering/result-card";
 import { WarningAlert } from "@/components/engineering/warning-alert";
 import { numericResistorField } from "@/lib/validation/parallel-resistance";
 import { calculateParallelResistance } from "@/calculations/parallel-resistance";
@@ -110,9 +110,7 @@ export function ParallelResistanceCalculator() {
       </Button>
 
       {!allFilled ? (
-        <p className="text-sm text-muted-foreground">
-          Enter a value for every resistor to calculate the equivalent resistance.
-        </p>
+        <ResultEmptyState message="Enter a value for every resistor to calculate the equivalent resistance." />
       ) : result && !result.success ? (
         <WarningAlert message={result.message} />
       ) : result && result.success ? (

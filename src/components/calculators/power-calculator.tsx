@@ -3,7 +3,7 @@
 import { useState } from "react";
 import { FormulaDisplay } from "@/components/engineering/formula-display";
 import { CalculatorField } from "@/components/engineering/calculator-field";
-import { ResultCard } from "@/components/engineering/result-card";
+import { ResultCard, ResultEmptyState } from "@/components/engineering/result-card";
 import { WarningAlert } from "@/components/engineering/warning-alert";
 import { powerFormSchema } from "@/lib/validation/power";
 import { calculatePower } from "@/calculations/power";
@@ -90,9 +90,7 @@ export function PowerCalculator() {
       </div>
 
       {filledCount < 2 ? (
-        <p className="text-sm text-muted-foreground">
-          Enter any two values to calculate power.
-        </p>
+        <ResultEmptyState message="Enter any two values to calculate power." />
       ) : result && !result.success ? (
         <WarningAlert message={result.message} />
       ) : result && result.success ? (

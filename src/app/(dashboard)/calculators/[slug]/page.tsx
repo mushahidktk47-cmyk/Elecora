@@ -34,13 +34,14 @@ export default async function CalculatorPage({ params }: CalculatorPageProps) {
   const { data: claims } = await supabase.auth.getClaims();
 
   return (
-    <div className="mx-auto flex max-w-3xl flex-col gap-6 px-4 py-12 sm:px-6 lg:px-8">
+    <div className="mx-auto flex w-full max-w-6xl flex-col gap-8 px-4 py-12 sm:px-6 lg:px-8">
       <div className="flex flex-col gap-1">
-        <p className="text-sm font-medium text-muted-foreground">{definition.category}</p>
-        <h1 className="text-2xl font-semibold tracking-tight">{definition.name}</h1>
-        <p className="text-muted-foreground">{definition.description}</p>
+        <p className="flex items-center gap-2 text-xs font-semibold uppercase tracking-wide text-muted-foreground"><span className="h-0.5 w-6 bg-accent" aria-hidden="true" />{definition.category}</p>
+        <h1 className="text-3xl font-semibold tracking-tight">{definition.name}</h1>
+        <p className="max-w-2xl leading-7 text-muted-foreground">{definition.description}</p>
       </div>
 
+      <div className="flex w-full max-w-3xl flex-col gap-6">
       <CurrentCalculationProvider>
         <Calculator />
         <SaveToWorkspaceButton
@@ -49,6 +50,7 @@ export default async function CalculatorPage({ params }: CalculatorPageProps) {
           isAuthenticated={Boolean(claims)}
         />
       </CurrentCalculationProvider>
+      </div>
     </div>
   );
 }

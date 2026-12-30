@@ -1,28 +1,52 @@
 import Link from "next/link";
-import { Zap } from "lucide-react";
 import { Container } from "@/components/marketing/container";
+import { Logo } from "@/components/shared/logo";
 import { isCopilotEnabled } from "@/lib/ai/feature-flag";
 
 /**
- * Privacy Policy, Terms of Service and Contact became real pages
- * in P2 (29 Dec 2026), so they are real links now. About,
- * Documentation, FAQ and Blog still render as plain (non-clickable)
- * text — linking to a page with no real content would be
- * misleading; they become links only once that content exists.
+ * Only real pages are listed (small-polish decision, 30 Dec 2026):
+ * dead plain-text items (About, Documentation, FAQ, Blog) were
+ * removed because they advertised incompleteness. A page joins
+ * this footer when its content exists.
  */
 const baseProductLinks = [
   { label: "Calculators", href: "/calculators" },
+  { label: "Verified Blocks", href: "/blocks" },
   { label: "Learn", href: "/learn" },
   { label: "Quizzes", href: "/quizzes" },
 ];
 
 const companyLinks = [{ label: "Contact", href: "/contact" }];
-const companyItems = ["About"];
-const resourceItems = ["Documentation", "FAQ", "Blog"];
 const legalLinks = [
   { label: "Privacy Policy", href: "/privacy" },
   { label: "Terms of Service", href: "/terms" },
 ];
+
+function FooterColumn({
+  title,
+  links,
+}: {
+  title: string;
+  links: { label: string; href: string }[];
+}) {
+  return (
+    <div className="flex flex-col gap-3">
+      <h3 className="text-sm font-semibold">{title}</h3>
+      <ul className="flex flex-col gap-2">
+        {links.map((link) => (
+          <li key={link.href}>
+            <Link
+              href={link.href}
+              className="text-sm text-muted-foreground hover:text-foreground"
+            >
+              {link.label}
+            </Link>
+          </li>
+        ))}
+      </ul>
+    </div>
+  );
+}
 
 export function Footer() {
   // The AI Tutor link exists only while the Copilot feature flag is
@@ -33,81 +57,21 @@ export function Footer() {
 
   return (
     <footer className="border-t border-border">
-      <Container className="grid grid-cols-2 gap-8 py-12 sm:grid-cols-5">
-        <div className="col-span-2 flex flex-col gap-2 sm:col-span-5 sm:mb-4">
-          <div className="flex items-center gap-2 font-semibold tracking-tight">
-            <Zap className="size-5 text-primary" aria-hidden="true" />
-            Elecora
-          </div>
-          <p className="max-w-sm text-sm text-muted-foreground">
-            An electrical engineering platform for students, engineers, and
-            anyone learning how electricity works.
+      <Container className="grid grid-cols-2 gap-8 py-12 md:grid-cols-5">
+        <div className="col-span-2 flex flex-col gap-3 md:col-span-2">
+          <Logo />
+          <p className="max-w-sm text-sm leading-6 text-muted-foreground">
+            Electrical engineering calculators and lessons for students —
+            every numeric answer computed by a verified formula.
+          </p>
+          <p className="text-xs font-medium uppercase tracking-wide text-muted-foreground">
+            Engineering. Technology. Explained.
           </p>
         </div>
 
-        <div className="flex flex-col gap-3">
-          <h3 className="text-sm font-semibold">Product</h3>
-          <ul className="flex flex-col gap-2">
-            {productLinks.map((link) => (
-              <li key={link.href}>
-                <Link
-                  href={link.href}
-                  className="text-sm text-muted-foreground hover:text-foreground"
-                >
-                  {link.label}
-                </Link>
-              </li>
-            ))}
-          </ul>
-        </div>
-
-        <div className="flex flex-col gap-3">
-          <h3 className="text-sm font-semibold">Resources</h3>
-          <ul className="flex flex-col gap-2">
-            {resourceItems.map((item) => (
-              <li key={item} className="text-sm text-muted-foreground/60">
-                {item}
-              </li>
-            ))}
-          </ul>
-        </div>
-
-        <div className="flex flex-col gap-3">
-          <h3 className="text-sm font-semibold">Company</h3>
-          <ul className="flex flex-col gap-2">
-            {companyLinks.map((link) => (
-              <li key={link.href}>
-                <Link
-                  href={link.href}
-                  className="text-sm text-muted-foreground hover:text-foreground"
-                >
-                  {link.label}
-                </Link>
-              </li>
-            ))}
-            {companyItems.map((item) => (
-              <li key={item} className="text-sm text-muted-foreground/60">
-                {item}
-              </li>
-            ))}
-          </ul>
-        </div>
-
-        <div className="flex flex-col gap-3">
-          <h3 className="text-sm font-semibold">Legal</h3>
-          <ul className="flex flex-col gap-2">
-            {legalLinks.map((link) => (
-              <li key={link.href}>
-                <Link
-                  href={link.href}
-                  className="text-sm text-muted-foreground hover:text-foreground"
-                >
-                  {link.label}
-                </Link>
-              </li>
-            ))}
-          </ul>
-        </div>
+        <FooterColumn title="Product" links={productLinks} />
+        <FooterColumn title="Company" links={companyLinks} />
+        <FooterColumn title="Legal" links={legalLinks} />
       </Container>
 
       <div className="border-t border-border py-6">

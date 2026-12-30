@@ -42,7 +42,7 @@ export function CalculatorField({
   return (
     <div className={cn("flex flex-col gap-1.5", className)}>
       <Label htmlFor={id}>{label}</Label>
-      <div className="flex items-center gap-2">
+      <div className="relative">
         <Input
           id={id}
           type="number"
@@ -53,9 +53,12 @@ export function CalculatorField({
           disabled={disabled}
           aria-invalid={Boolean(error)}
           aria-describedby={error ? `${id}-error` : undefined}
-          className="font-mono"
+          className="h-11 pr-14 font-mono tabular-nums"
         />
-        <span className="text-sm font-medium text-muted-foreground w-10 shrink-0">
+        <span
+          aria-hidden="true"
+          className="pointer-events-none absolute right-3 top-1/2 -translate-y-1/2 text-sm font-medium text-muted-foreground"
+        >
           {unit}
         </span>
       </div>

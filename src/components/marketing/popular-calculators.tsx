@@ -21,8 +21,8 @@ export function PopularCalculators() {
       <Container className="flex flex-col gap-8">
         <div className="flex flex-col items-start justify-between gap-4 sm:flex-row sm:items-end">
           <SectionHeading
-            title="Popular calculators"
-            description="Jump straight into the tools students use most."
+            title="Start with the fundamentals"
+            description="The core circuit calculators, each with its formula shown and every result computed step by step."
           />
           <Link
             href="/calculators"

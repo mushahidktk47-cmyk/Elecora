@@ -5,6 +5,7 @@ import { Badge } from "@/components/ui/badge";
 import { Card, CardContent } from "@/components/ui/card";
 import { ModeSelector } from "@/components/shared/mode-selector";
 import { FormulaDisplay } from "@/components/engineering/formula-display";
+import { ResultEmptyState } from "@/components/engineering/result-card";
 import { CalculatorField } from "@/components/engineering/calculator-field";
 import { WarningAlert } from "@/components/engineering/warning-alert";
 import { ImpedanceTriangleDiagram } from "@/components/engineering/impedance-triangle-diagram";
@@ -148,11 +149,13 @@ export function ImpedanceCalculator() {
       )}
 
       {!readyToCalculate ? (
-        <p className="text-sm text-muted-foreground">
-          {mode === "series"
-            ? "Enter at least one of resistance, inductance, or capacitance."
-            : "Enter both resistance and reactance."}
-        </p>
+        <ResultEmptyState
+          message={
+            mode === "series"
+              ? "Enter at least one of resistance, inductance, or capacitance."
+              : "Enter both resistance and reactance."
+          }
+        />
       ) : result && !result.success ? (
         <WarningAlert message={result.message} />
       ) : result && result.success ? (
